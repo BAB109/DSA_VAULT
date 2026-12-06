@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { trackerService } from '../services/trackerService';
+import { settingsService } from '../services/problemService';
 import { hasValidAdminToken } from '../services/adminApi';
 import { Card } from '../components/Card';
 import { ConfirmModal } from '../components/Modal';
@@ -64,6 +65,7 @@ export default function TrackerDetail() {
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const [toast, setToast] = useState(null);
+  const [autoAddToRevision, setAutoAddToRevision] = useState(true);
 
   const showToast = useCallback((message) => {
     setToast(message);
@@ -77,7 +79,7 @@ export default function TrackerDetail() {
     try {
       setError(null);
       setIsNotFound(false);
-      const [trackerRes, todayRes, pendingRes, boardRes] = await Promise.all([
+      const [trackerRes, todayRes, pendingRes, boardRes, settingsRes] = await Promise.all([
         trackerService.getTracker(trackerId),
         trackerService.getToday(trackerId).catch((err) => {
           if (err.status === 404) return null;
@@ -85,7 +87,12 @@ export default function TrackerDetail() {
         }),
         trackerService.getPending(trackerId).catch(() => ({ pending: [], count: 0 })),
         trackerService.getBoard(trackerId).catch(() => null),
+        settingsService.get().catch(() => null),
       ]);
+
+      if (settingsRes && typeof settingsRes.autoAddTrackerToRevision === 'boolean') {
+        setAutoAddToRevision(settingsRes.autoAddTrackerToRevision);
+      }
 
       if (!trackerRes) {
         setIsNotFound(true);
@@ -437,7 +444,9 @@ export default function TrackerDetail() {
                               <DifficultyBadge difficulty={assignment.difficulty} />
                               {assignment.myLibrary ? (
                                 <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
-                                  In your library · Next review {assignment.myLibrary.nextRevisionAt || 'scheduled'}
+                                  {assignment.myLibrary.revisionStatus === 'retired'
+                                    ? `In your library · ${assignment.myLibrary.retiredReason === 'graduated' ? 'Mastered' : 'Not revising'}`
+                                    : `In your library · Next review ${assignment.myLibrary.nextRevisionAt || 'not scheduled'}`}
                                 </span>
                               ) : (
                                 <span className="text-[11px] font-medium text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-full">
@@ -497,6 +506,7 @@ export default function TrackerDetail() {
                             <InlineSubmitBar
                               trackerId={trackerId}
                               assignment={assignment}
+                              defaultRevise={autoAddToRevision}
                               onSuccess={(res) => {
                                 if (!res?.refreshOnly && res?.message) {
                                   showToast(res.message);
@@ -554,7 +564,9 @@ export default function TrackerDetail() {
                         <DifficultyBadge difficulty={item.difficulty} />
                         {item.myLibrary ? (
                           <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
-                            In your library · Next review {item.myLibrary.nextRevisionAt || 'scheduled'}
+                            {item.myLibrary.revisionStatus === 'retired'
+                              ? `In your library · ${item.myLibrary.retiredReason === 'graduated' ? 'Mastered' : 'Not revising'}`
+                              : `In your library · Next review ${item.myLibrary.nextRevisionAt || 'not scheduled'}`}
                           </span>
                         ) : (
                           <span className="text-[11px] font-medium text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-full">
@@ -576,6 +588,7 @@ export default function TrackerDetail() {
                       <InlineSubmitBar
                         trackerId={trackerId}
                         assignment={item}
+                        defaultRevise={autoAddToRevision}
                         onSuccess={(res) => {
                           if (!res?.refreshOnly && res?.message) {
                             showToast(res.message);

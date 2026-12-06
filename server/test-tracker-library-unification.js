@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { pool } from '../db/pool.js';
 import { autoLinkProblemsForUser } from './services/autoLinkService.js';
 import { todayInTz, dateInTz, addDays } from './utils/dates.js';
-import { getUserToday } from './routes/problems.js';
+import { getStartStage, intervalForStage } from './services/revisionProfile.js';
 
 /**
  * Test Suite: Tracker, Library, and Revision Schedule Unification
@@ -188,14 +188,9 @@ async function runTests() {
 
         let problemId;
         if (probRes.rows.length === 0) {
-          const { calculateNextRevision } = await import('./services/scheduler.js');
-          const sched = calculateNextRevision({
-            outcome: 'Unable To Solve',
-            currentStage: 1,
-            configuredIntervals: [stage1Days, 3, 7, 14, 30],
-            periodicInterval: 30,
-            baseDate: solvedDate,
-          });
+          const startStage = getStartStage(assignment.difficulty);
+          const intervals = [stage1Days, 3, 7, 14, 30];
+          const nextRevDate = addDays(solvedDate, intervalForStage(startStage, intervals));
 
           const ins = await tx.query(
             `INSERT INTO problems (
@@ -213,8 +208,8 @@ async function runTests() {
               solvedDate,
               assignment.catalog_id,
               trackerId,
-              sched.nextStage,
-              sched.nextDate,
+              startStage,
+              nextRevDate,
             ]
           );
           problemId = ins.rows[0].id;
@@ -249,7 +244,7 @@ async function runTests() {
     const probB1 = (await client.query(`SELECT * FROM problems WHERE user_id = $1 AND catalog_id = $2`, [userIdB, cat1Id])).rows[0];
     assert.strictEqual(probB1.source, 'tracker', 'Problem source should be tracker');
     assert.strictEqual(probB1.solving_status, 'Not Rated', 'New tracker problem status should be Not Rated');
-    assert.strictEqual(probB1.confidence_level, 1, 'Stage should be initialized to 1');
+    assert.strictEqual(probB1.confidence_level, getStartStage('Medium'), 'Medium problem stage should match START_STAGE.Medium (1)');
     assert.strictEqual(probB1.next_revision_at, addDays(todayInTz('America/Los_Angeles'), 1), 'Stage 1 default interval is 1 day');
     console.log('✓ Case a (new library row from tracker submit) passed.');
 

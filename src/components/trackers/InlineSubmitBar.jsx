@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import {
   Send, CheckCircle2, ClipboardPaste, Pencil, ExternalLink, X, Check
 } from 'lucide-react';
@@ -14,15 +14,23 @@ export function isValidHttpUrl(str) {
   }
 }
 
-export function InlineSubmitBar({ trackerId, assignment, onSuccess }) {
+export function InlineSubmitBar({ trackerId, assignment, defaultRevise = true, onSuccess }) {
   const submission = assignment?.submission || null;
   const hasSubmission = Boolean(submission);
 
   const [solutionUrl, setSolutionUrl] = useState(submission?.solutionUrl || '');
+  const [revise, setRevise] = useState(Boolean(defaultRevise));
+  const [touchedRevise, setTouchedRevise] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!touchedRevise) {
+      setRevise(Boolean(defaultRevise));
+    }
+  }, [defaultRevise, touchedRevise]);
 
   const canPaste =
     typeof navigator !== 'undefined' &&
@@ -88,7 +96,7 @@ export function InlineSubmitBar({ trackerId, assignment, onSuccess }) {
         const res = await trackerService.submitSolution(
           trackerId,
           assignment.assignmentId,
-          { solutionUrl: trimmed }
+          { solutionUrl: trimmed, revise }
         );
         setSolutionUrl('');
         const nextDate = res?.nextRevisionAt;
@@ -98,7 +106,9 @@ export function InlineSubmitBar({ trackerId, assignment, onSuccess }) {
           libraryCreated: Boolean(res?.libraryCreated),
           message: nextDate
             ? `Submitted! Next review scheduled for ${nextDate}.`
-            : 'Submitted successfully!',
+            : res?.revisionStatus === 'retired'
+              ? 'Submitted! Saved to your library (not added to revisions).'
+              : 'Submitted successfully!',
         });
       }
     } catch (err) {
@@ -224,6 +234,22 @@ export function InlineSubmitBar({ trackerId, assignment, onSuccess }) {
           )}
         </div>
       </div>
+
+      {!hasSubmission && (
+        <label className="inline-flex items-center gap-2 text-xs text-gray-600 cursor-pointer select-none px-1 pt-0.5">
+          <input
+            type="checkbox"
+            checked={revise}
+            disabled={isSubmitting}
+            onChange={(e) => {
+              setTouchedRevise(true);
+              setRevise(e.target.checked);
+            }}
+            className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+          />
+          <span>Add to my revision list</span>
+        </label>
+      )}
 
       {error && (
         <p role="alert" className="text-xs font-medium text-red-600 px-1">

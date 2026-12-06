@@ -86,23 +86,24 @@ async function runTests() {
     const outsider = await registerUser(`url_out_${suffix}`);
     cleanupUserIds.push(outsider.id);
 
-    // Configure user timezones and custom stage-1 intervals
+    // Configure user timezones and custom stage-1 & stage-2 intervals
     await pool.query(
-      `INSERT INTO user_settings (user_id, timezone, timezone_source, interval_stage_1)
-       VALUES ($1, 'Asia/Kolkata', 'user', 2), ($2, 'America/Los_Angeles', 'user', 4)
-       ON CONFLICT (user_id) DO UPDATE SET timezone = EXCLUDED.timezone, interval_stage_1 = EXCLUDED.interval_stage_1`,
+      `INSERT INTO user_settings (user_id, timezone, timezone_source, interval_stage_1, interval_stage_2)
+       VALUES ($1, 'Asia/Kolkata', 'user', 2, 5), ($2, 'America/Los_Angeles', 'user', 4, 9)
+       ON CONFLICT (user_id) DO UPDATE SET timezone = EXCLUDED.timezone, interval_stage_1 = EXCLUDED.interval_stage_1, interval_stage_2 = EXCLUDED.interval_stage_2`,
       [userA.id, userB.id]
     );
 
-    // 2. Create catalog items
+    // 2. Create catalog items (first is Easy -> START_STAGE=2; others Medium -> START_STAGE=1)
     const baseLc = 800000 + Math.floor(Math.random() * 100000);
     const catRows = [];
     for (let i = 1; i <= 4; i++) {
+      const diff = i === 1 ? 'Easy' : 'Medium';
       const { rows } = await pool.query(
         `INSERT INTO catalog_problems (lc_number, title, slug, difficulty, topic_tags)
-         VALUES ($1, $2, $3, 'Medium', ARRAY['Array', 'Hash Map'])
+         VALUES ($1, $2, $3, $4, ARRAY['Array', 'Hash Map'])
          RETURNING *`,
-        [baseLc + i, `URL Only Test ${i} ${suffix}`, `url-only-test-${i}-${suffix}`]
+        [baseLc + i, `URL Only Test ${i} ${suffix}`, `url-only-test-${i}-${suffix}`, diff]
       );
       catRows.push(rows[0]);
       cleanupCatalogIds.push(rows[0].id);
@@ -216,21 +217,21 @@ async function runTests() {
     )).rows[0];
     assert.ok(probA1, 'Library problem row must be created');
     assert.strictEqual(probA1.solving_status, 'Not Rated', 'Status must be Not Rated despite outcome sent');
-    assert.strictEqual(probA1.confidence_level, 1, 'Stage must be 1 despite confidence=5 sent');
+    assert.strictEqual(probA1.confidence_level, 2, 'Easy tracker problem must start at stage 2 despite confidence=5 sent');
     assert.strictEqual(probA1.source, 'tracker');
     assert.strictEqual(probA1.source_tracker_id, tracker1.id);
     assert.strictEqual(probA1.submission_url, urlA1);
     assert.strictEqual(probA1.time_taken_minutes, null, 'timeTaken should be ignored');
 
     const expectedSolvedA = dateInTz(new Date(submitA1.data.submission.submitted_at), 'Asia/Kolkata');
-    const expectedNextA = addDays(expectedSolvedA, 2); // User A has interval_stage_1 = 2
+    const expectedNextA = addDays(expectedSolvedA, 5); // User A has interval_stage_2 = 5 for Easy (stage 2)
     assert.strictEqual(probA1.solved_at, expectedSolvedA);
     assert.strictEqual(probA1.next_revision_at, expectedNextA);
     assert.strictEqual(submitA1.data.nextRevisionAt, expectedNextA);
 
     const revCheckA1 = (await pool.query('SELECT * FROM revisions WHERE problem_id = $1', [probA1.id])).rows;
     assert.strictEqual(revCheckA1.length, 0, 'Initial tracker submit must not create a revisions row');
-    console.log(`✓ User A (Asia/Kolkata, stage-1=2) got 'Not Rated', stage 1, solved_at=${expectedSolvedA}, next_revision_at=${expectedNextA}.`);
+    console.log(`✓ User A (Asia/Kolkata, Easy stage-2=5) got 'Not Rated', stage 2, solved_at=${expectedSolvedA}, next_revision_at=${expectedNextA}.`);
 
     // -------------------------------------------------------------------------
     // TEST 3: Timezone boundaries at 23:30 and 00:30 local

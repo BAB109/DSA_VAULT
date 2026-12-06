@@ -55,6 +55,28 @@ export function TopicTag({ label }) {
   );
 }
 
+export function RevisionStateBadge({ revisionStatus, retiredReason }) {
+  if (revisionStatus === 'retired') {
+    if (retiredReason === 'graduated') {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+          Mastered
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-600 border border-gray-200">
+        Not revising
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100">
+      Active
+    </span>
+  );
+}
+
 export function ConfidenceDots({ rating }) {
   return (
     <div className="flex gap-0.5">

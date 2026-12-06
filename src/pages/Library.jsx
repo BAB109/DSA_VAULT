@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { BookOpen, Plus, Search, RotateCcw, AlertTriangle, Link as LinkIcon, RefreshCw } from 'lucide-react';
 import { problemService } from '../services/problemService';
 import { Table, SearchInput, FilterSelect, Pagination } from '../components/Table';
-import { DifficultyBadge, StatusBadge, TopicTag, ReviewBadge } from '../components/Badges';
+import { DifficultyBadge, StatusBadge, TopicTag, ReviewBadge, RevisionStateBadge } from '../components/Badges';
 import { Card } from '../components/Card';
 import { LoadingState, ErrorState, EmptyState } from '../components/States';
 import { Button } from '../components/FormControls';
@@ -45,6 +45,7 @@ export default function Library() {
   const [filterStatus, setFilterStatus] = useState('');
   const [filterReviewed, setFilterReviewed] = useState('');
   const [filterRevision, setFilterRevision] = useState('');
+  const [filterRevisionState, setFilterRevisionState] = useState('');
   const [filterSource, setFilterSource] = useState('all');
   const [filterNeverRevised, setFilterNeverRevised] = useState('');
 
@@ -100,6 +101,7 @@ export default function Library() {
       topic: filterTopic,
       reviewed: filterReviewed,
       revision: filterRevision,
+      revisionState: filterRevisionState || undefined,
       source: filterSource !== 'all' ? filterSource : undefined,
       never_revised: filterNeverRevised || undefined,
       sort: sortOption,
@@ -136,6 +138,7 @@ export default function Library() {
     filterTopic,
     filterReviewed,
     filterRevision,
+    filterRevisionState,
     filterSource,
     filterNeverRevised,
     sortOption,
@@ -157,6 +160,7 @@ export default function Library() {
     setFilterStatus('');
     setFilterReviewed('');
     setFilterRevision('');
+    setFilterRevisionState('');
     setFilterSource('all');
     setFilterNeverRevised('');
     setSortOption('newest');
@@ -171,6 +175,7 @@ export default function Library() {
     filterStatus ||
     filterReviewed ||
     filterRevision ||
+    filterRevisionState ||
     filterSource !== 'all' ||
     filterNeverRevised ||
     sortOption !== 'newest'
@@ -315,19 +320,44 @@ export default function Library() {
     {
       key: 'nextRevision',
       label: 'Next Revision',
-      width: 130,
+      width: 155,
       render: (row) => {
+        const isRetired = row.revisionStatus === 'retired';
         const d = row.assessment?.nextRevisionDate;
-        if (!d) return <span className="text-xs text-gray-400">—</span>;
-        const overdue = d < today;
+        const overdue = !isRetired && d && d < today;
         return (
-          <div>
-            <span className={`text-xs inline-flex items-center gap-1 ${overdue ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
-              {overdue && <AlertTriangle size={11} />}
-              {d}
-            </span>
-            {row.lastResult && (
-              <p className="text-[10px] text-gray-400 truncate max-w-[120px]">{row.lastResult}</p>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <RevisionStateBadge revisionStatus={row.revisionStatus} retiredReason={row.retiredReason} />
+            </div>
+            {isRetired ? (
+              <button
+                type="button"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  try {
+                    await problemService.resumeProblem(row.id);
+                    fetchProblems();
+                  } catch (err) {
+                    alert(err.message || 'Failed to resume revising.');
+                  }
+                }}
+                className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer block"
+              >
+                Resume revising
+              </button>
+            ) : d ? (
+              <div>
+                <span className={`text-xs inline-flex items-center gap-1 ${overdue ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
+                  {overdue && <AlertTriangle size={11} />}
+                  {d}
+                </span>
+                {row.lastResult && (
+                  <p className="text-[10px] text-gray-400 truncate max-w-[130px]">{row.lastResult}</p>
+                )}
+              </div>
+            ) : (
+              <span className="text-xs text-gray-400">—</span>
             )}
           </div>
         );
@@ -465,6 +495,18 @@ export default function Library() {
               { value: 'import', label: 'Import' },
             ]}
             placeholder="Source"
+          />
+
+          {/* Revision Lifecycle Filter */}
+          <FilterSelect
+            value={filterRevisionState}
+            onChange={(v) => { setFilterRevisionState(v); setPage(1); }}
+            options={[
+              { value: 'active', label: 'Revision: Active' },
+              { value: 'mastered', label: 'Revision: Mastered' },
+              { value: 'opted_out', label: 'Revision: Not revising' },
+            ]}
+            placeholder="Revision: All"
           />
 
           {/* Revision Status Filter */}

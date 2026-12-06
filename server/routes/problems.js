@@ -10,10 +10,10 @@ import {
 import { calculateNextRevisionAdaptive } from '../services/schedulerAdaptive.js';
 import {
   todayInTz,
-  dateInTz,
   addDays,
   isValidTimezone,
 } from '../utils/dates.js';
+import { getGraduateThreshold, intervalForStage } from '../services/revisionProfile.js';
 import { autoLinkProblemsForUser } from '../services/autoLinkService.js';
 import { isSolvedProblem, computeUserAnalytics } from '../services/analyticsService.js';
 
@@ -188,7 +188,8 @@ function formatProblem(p, topics = [], mistakes = [], revisions = [], trackerHis
     ease: p.ease != null ? parseFloat(p.ease) : 1.00,
     lapseCount: lapses,
     isLeech,
-    revisionStatus: p.revision_status || 'active',
+    revisionStatus: p.revision_status || p.revisionStatus || 'active',
+    retiredReason: p.retired_reason || p.retiredReason || null,
     lastResult: p.last_result || p.lastResult || (revisions.length > 0 ? revisions[0].result : null),
     title: p.title,
     platform: p.platform,
@@ -254,6 +255,7 @@ router.get('/problems', authenticateToken, async (req, res) => {
     topic,
     reviewed,
     revision,
+    revisionState,
     source,
     never_revised,
     sort = 'newest',
@@ -307,6 +309,16 @@ router.get('/problems', authenticateToken, async (req, res) => {
     } else if (revision === 'upcoming') {
       params.push(todayStr);
       whereClauses.push(`p.revision_status = 'active' AND p.next_revision_at IS NOT NULL AND p.next_revision_at > $${params.length}`);
+    }
+    const revState = revisionState || req.query.revisionStatus || req.query.revision_status;
+    if (revState === 'active') {
+      whereClauses.push(`p.revision_status = 'active'`);
+    } else if (revState === 'mastered' || revState === 'graduated') {
+      whereClauses.push(`p.revision_status = 'retired' AND p.retired_reason = 'graduated'`);
+    } else if (revState === 'opted_out' || revState === 'not_revising') {
+      whereClauses.push(`p.revision_status = 'retired' AND (p.retired_reason = 'opted_out' OR p.retired_reason IS NULL)`);
+    } else if (revState === 'retired') {
+      whereClauses.push(`p.revision_status = 'retired'`);
     }
     if (topic) {
       params.push(topic);
@@ -439,6 +451,16 @@ router.get('/problems', authenticateToken, async (req, res) => {
       results = results.filter(p => (p.revisionStatus !== 'retired') && p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate < todayStr);
     } else if (revision === 'upcoming') {
       results = results.filter(p => (p.revisionStatus !== 'retired') && p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate > todayStr);
+    }
+    const revStateMem = revisionState || req.query.revisionStatus || req.query.revision_status;
+    if (revStateMem === 'active') {
+      results = results.filter(p => (p.revisionStatus || 'active') === 'active');
+    } else if (revStateMem === 'mastered' || revStateMem === 'graduated') {
+      results = results.filter(p => p.revisionStatus === 'retired' && p.retiredReason === 'graduated');
+    } else if (revStateMem === 'opted_out' || revStateMem === 'not_revising') {
+      results = results.filter(p => p.revisionStatus === 'retired' && (p.retiredReason === 'opted_out' || !p.retiredReason));
+    } else if (revStateMem === 'retired') {
+      results = results.filter(p => p.revisionStatus === 'retired');
     }
 
     // Sort
@@ -1189,7 +1211,8 @@ export async function getUserIntervals(userId) {
   try {
     const { rows } = await pool.query(
       `SELECT interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5,
-              periodic_interval, scheduler_version, daily_revision_minutes, daily_revision_goal
+              periodic_interval, scheduler_version, daily_revision_minutes, daily_revision_goal,
+              auto_add_tracker_to_revision, auto_graduate
        FROM user_settings WHERE user_id = $1`,
       [userId]
     );
@@ -1201,6 +1224,8 @@ export async function getUserIntervals(userId) {
         schedulerVersion: r.scheduler_version || 'classic',
         dailyRevisionMinutes: r.daily_revision_minutes ?? 30,
         dailyRevisionGoal: r.daily_revision_goal ?? 2,
+        autoAddTrackerToRevision: r.auto_add_tracker_to_revision ?? true,
+        autoGraduate: r.auto_graduate ?? true,
       };
     }
   } catch {}
@@ -1219,6 +1244,8 @@ export async function getUserIntervals(userId) {
       schedulerVersion: mem.scheduler_version || 'classic',
       dailyRevisionMinutes: mem.daily_revision_minutes ?? 30,
       dailyRevisionGoal: mem.daily_revision_goal ?? 2,
+      autoAddTrackerToRevision: mem.auto_add_tracker_to_revision ?? true,
+      autoGraduate: mem.auto_graduate ?? true,
     };
   }
 
@@ -1228,6 +1255,8 @@ export async function getUserIntervals(userId) {
     schedulerVersion: 'classic',
     dailyRevisionMinutes: 30,
     dailyRevisionGoal: 2,
+    autoAddTrackerToRevision: true,
+    autoGraduate: true,
   };
 }
 
@@ -1257,6 +1286,8 @@ router.get('/settings', authenticateToken, async (req, res) => {
         timezoneSource: r.timezone_source || 'default',
         schedulerVersion: r.scheduler_version || 'classic',
         dailyRevisionMinutes: r.daily_revision_minutes ?? 30,
+        autoAddTrackerToRevision: r.auto_add_tracker_to_revision ?? true,
+        autoGraduate: r.auto_graduate ?? true,
       });
     }
   } catch {}
@@ -1275,6 +1306,8 @@ router.get('/settings', authenticateToken, async (req, res) => {
       timezoneSource: mem.timezone_source || 'default',
       schedulerVersion: mem.scheduler_version || 'classic',
       dailyRevisionMinutes: mem.daily_revision_minutes ?? 30,
+      autoAddTrackerToRevision: mem.auto_add_tracker_to_revision ?? true,
+      autoGraduate: mem.auto_graduate ?? true,
     });
   }
 
@@ -1289,6 +1322,8 @@ router.get('/settings', authenticateToken, async (req, res) => {
     timezoneSource: 'default',
     schedulerVersion: 'classic',
     dailyRevisionMinutes: 30,
+    autoAddTrackerToRevision: true,
+    autoGraduate: true,
   });
 });
 
@@ -1307,6 +1342,8 @@ router.put('/settings', authenticateToken, async (req, res) => {
     timezone,
     schedulerVersion,
     dailyRevisionMinutes,
+    autoAddTrackerToRevision,
+    autoGraduate,
   } = req.body;
 
   const rawProbGoal = dailyProblemGoal != null ? dailyProblemGoal : dailyGoal;
@@ -1328,6 +1365,14 @@ router.put('/settings', authenticateToken, async (req, res) => {
     return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'dailyRevisionMinutes must be an integer between 5 and 240.' });
   }
 
+  if (autoAddTrackerToRevision !== undefined && typeof autoAddTrackerToRevision !== 'boolean') {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'autoAddTrackerToRevision must be a boolean.' });
+  }
+
+  if (autoGraduate !== undefined && typeof autoGraduate !== 'boolean') {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'autoGraduate must be a boolean.' });
+  }
+
   const st1 = intervals?.[0] ? Math.max(1, parseInt(intervals[0], 10)) : 1;
   const st2 = intervals?.[1] ? Math.max(1, parseInt(intervals[1], 10)) : 3;
   const st3 = intervals?.[2] ? Math.max(1, parseInt(intervals[2], 10)) : 7;
@@ -1340,14 +1385,19 @@ router.put('/settings', authenticateToken, async (req, res) => {
   const tz = typeof timezone === 'string' && isValidTimezone(timezone.trim()) ? timezone.trim() : 'UTC';
   const schedVer = schedulerVersion || 'classic';
   const revMins = dailyRevisionMinutes ? Math.max(5, Math.min(240, parseInt(dailyRevisionMinutes, 10))) : 30;
+  const autoAddParam = autoAddTrackerToRevision !== undefined ? autoAddTrackerToRevision : null;
+  const autoGradParam = autoGraduate !== undefined ? autoGraduate : null;
+
+  let persistedAutoAdd = autoAddParam ?? true;
+  let persistedAutoGrad = autoGradParam ?? true;
 
   try {
-    await pool.query(
+    const { rows: upserted } = await pool.query(
       `INSERT INTO user_settings (
         user_id, interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5, periodic_interval,
         daily_problem_goal, daily_revision_goal, weekly_problem_goal, timezone, timezone_source,
-        scheduler_version, daily_revision_minutes, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'user', $12, $13, CURRENT_TIMESTAMP)
+        scheduler_version, daily_revision_minutes, auto_add_tracker_to_revision, auto_graduate, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'user', $12, $13, COALESCE($14, true), COALESCE($15, true), CURRENT_TIMESTAMP)
       ON CONFLICT (user_id) DO UPDATE SET
         interval_stage_1 = EXCLUDED.interval_stage_1,
         interval_stage_2 = EXCLUDED.interval_stage_2,
@@ -1362,10 +1412,20 @@ router.put('/settings', authenticateToken, async (req, res) => {
         timezone_source = 'user',
         scheduler_version = EXCLUDED.scheduler_version,
         daily_revision_minutes = EXCLUDED.daily_revision_minutes,
-        updated_at = CURRENT_TIMESTAMP`,
-      [userId, st1, st2, st3, st4, st5, periodic, dailyProblems, dailyRevisions, weekly, tz, schedVer, revMins]
+        auto_add_tracker_to_revision = COALESCE($14, user_settings.auto_add_tracker_to_revision),
+        auto_graduate = COALESCE($15, user_settings.auto_graduate),
+        updated_at = CURRENT_TIMESTAMP
+      RETURNING auto_add_tracker_to_revision, auto_graduate`,
+      [userId, st1, st2, st3, st4, st5, periodic, dailyProblems, dailyRevisions, weekly, tz, schedVer, revMins, autoAddParam, autoGradParam]
     );
+    if (upserted.length > 0) {
+      persistedAutoAdd = upserted[0].auto_add_tracker_to_revision ?? true;
+      persistedAutoGrad = upserted[0].auto_graduate ?? true;
+    }
   } catch (err) {
+    const prevMem = memoryUserSettings.get(userId) || {};
+    persistedAutoAdd = autoAddParam ?? prevMem.auto_add_tracker_to_revision ?? true;
+    persistedAutoGrad = autoGradParam ?? prevMem.auto_graduate ?? true;
     memoryUserSettings.set(userId, {
       interval_stage_1: st1,
       interval_stage_2: st2,
@@ -1380,6 +1440,8 @@ router.put('/settings', authenticateToken, async (req, res) => {
       timezone_source: 'user',
       scheduler_version: schedVer,
       daily_revision_minutes: revMins,
+      auto_add_tracker_to_revision: persistedAutoAdd,
+      auto_graduate: persistedAutoGrad,
     });
   }
 
@@ -1394,6 +1456,8 @@ router.put('/settings', authenticateToken, async (req, res) => {
     timezoneSource: 'user',
     schedulerVersion: schedVer,
     dailyRevisionMinutes: revMins,
+    autoAddTrackerToRevision: persistedAutoAdd,
+    autoGraduate: persistedAutoGrad,
   });
 });
 
@@ -1590,34 +1654,79 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
         };
       }
 
-      // Insert revision entry
+      // Insert revision entry (clock_timestamp preserves strict insert order within fast tests)
       const revRes = await client.query(
         `INSERT INTO revisions (problem_id, scheduled_at, completed_at, result, notes, next_revision_at, schedule_reason, recall_note)
-         VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4, $5, $6, $7)
+         VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7)
          RETURNING *`,
         [problemId, attemptDate, canonicalResult, notes || null, schedule.nextDate, schedule.reason, recallNote || null]
       );
 
+      // Check auto-graduation (for both classic and adaptive) when userConfig.autoGraduate is enabled
+      let graduated = false;
+      let graduationReason = null;
+      if (userConfig.autoGraduate !== false && canonicalResult === 'Solved Independently') {
+        const threshold = getGraduateThreshold(p.difficulty);
+        const { rows: latestRevs } = await client.query(
+          `SELECT result
+           FROM revisions
+           WHERE problem_id = $1 AND completed_at IS NOT NULL
+           ORDER BY completed_at DESC, scheduled_at DESC, id DESC
+           LIMIT $2`,
+          [problemId, threshold]
+        );
+        if (latestRevs.length >= threshold && latestRevs.every((r) => r.result === 'Solved Independently')) {
+          graduated = true;
+          graduationReason = `Mastered after ${threshold} independent reviews`;
+        }
+      }
+
+      const finalNextRevisionDate = graduated ? null : schedule.nextDate;
+      const finalRevisionStatus = graduated ? 'retired' : (p.revision_status || 'active');
+      const finalRetiredReason = graduated ? 'graduated' : null;
+      const finalReason = graduated ? graduationReason : schedule.reason;
+
       // Update problem confidence stage, next revision date, ease, lapse_count,
-      // and replace solving_status only when currently 'Not Rated'
+      // graduation status (if mastered), and replace solving_status only when currently 'Not Rated'
       const newStatusOnNotRated = canonicalResult;
       const canSolveOnNotRated = canonicalResult === 'Solved Independently';
-      await client.query(
-        `UPDATE problems
-         SET confidence_level = $1,
-             next_revision_at = $2,
-             ease = $3,
-             lapse_count = $4,
-             solving_status = CASE WHEN solving_status = 'Not Rated' THEN $5 ELSE solving_status END,
-             can_solve_independently = CASE WHEN solving_status = 'Not Rated' THEN $6 ELSE can_solve_independently END,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $7`,
-        [schedule.nextStage, schedule.nextDate, newEase, newLapse, newStatusOnNotRated, canSolveOnNotRated, problemId]
-      );
+      if (graduated) {
+        await client.query(
+          `UPDATE problems
+           SET confidence_level = $1,
+               next_revision_at = NULL,
+               revision_status = 'retired',
+               retired_reason = 'graduated',
+               ease = $2,
+               lapse_count = $3,
+               solving_status = CASE WHEN solving_status = 'Not Rated' THEN $4 ELSE solving_status END,
+               can_solve_independently = CASE WHEN solving_status = 'Not Rated' THEN $5 ELSE can_solve_independently END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $6`,
+          [schedule.nextStage, newEase, newLapse, newStatusOnNotRated, canSolveOnNotRated, problemId]
+        );
+      } else {
+        await client.query(
+          `UPDATE problems
+           SET confidence_level = $1,
+               next_revision_at = $2,
+               ease = $3,
+               lapse_count = $4,
+               solving_status = CASE WHEN solving_status = 'Not Rated' THEN $5 ELSE solving_status END,
+               can_solve_independently = CASE WHEN solving_status = 'Not Rated' THEN $6 ELSE can_solve_independently END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $7`,
+          [schedule.nextStage, schedule.nextDate, newEase, newLapse, newStatusOnNotRated, canSolveOnNotRated, problemId]
+        );
+      }
 
       await client.query('COMMIT');
       return res.status(201).json({
         success: true,
+        graduated,
+        reason: finalReason,
+        revisionStatus: finalRevisionStatus,
+        retiredReason: finalRetiredReason,
         revision: {
           id: revRes.rows[0].id,
           problemId,
@@ -1627,18 +1736,21 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
           result: canonicalResult,
           notes: notes || null,
           recallNote: revRes.rows[0].recall_note || null,
-          nextRevisionDate: schedule.nextDate,
-          reason: schedule.reason,
+          nextRevisionDate: finalNextRevisionDate,
+          reason: finalReason,
+          scheduleReason: schedule.reason,
         },
         problem: {
           id: problemId,
           stage: schedule.nextStage,
-          nextRevisionDate: schedule.nextDate,
+          nextRevisionDate: finalNextRevisionDate,
           ease: newEase,
           lapseCount: newLapse,
-          reason: schedule.reason,
+          revisionStatus: finalRevisionStatus,
+          retiredReason: finalRetiredReason,
+          reason: finalReason,
         },
-        nextRevisionDate: schedule.nextDate,
+        nextRevisionDate: finalNextRevisionDate,
         stage: schedule.nextStage,
       });
     } catch (dbErr) {
@@ -2145,15 +2257,23 @@ router.get('/revisions/plan', authenticateToken, async (req, res) => {
 });
 
 // ------------------------------------------------------------------------------
-// POST /api/problems/:id/retire - Retire a mastered/archived problem
+// POST /api/problems/:id/retire - Retire a problem (opted_out)
 // ------------------------------------------------------------------------------
 router.post('/problems/:id/retire', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   const problemId = req.params.id;
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(problemId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
+  }
 
   try {
     const { rowCount } = await pool.query(
-      `UPDATE problems SET revision_status = 'retired', updated_at = CURRENT_TIMESTAMP
+      `UPDATE problems
+       SET revision_status = 'retired',
+           retired_reason = 'opted_out',
+           next_revision_at = NULL,
+           updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND user_id = $2`,
       [problemId, userId]
     );
@@ -2162,7 +2282,13 @@ router.post('/problems/:id/retire', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
     }
 
-    return res.json({ success: true, message: 'Problem retired from revision schedule.' });
+    return res.json({
+      success: true,
+      revisionStatus: 'retired',
+      retiredReason: 'opted_out',
+      nextRevisionDate: null,
+      message: 'Problem retired from revision schedule.',
+    });
   } catch (err) {
     console.error('Retire problem error:', err);
     return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
@@ -2170,29 +2296,58 @@ router.post('/problems/:id/retire', authenticateToken, async (req, res) => {
 });
 
 // ------------------------------------------------------------------------------
-// POST /api/problems/:id/unretire - Unretire a problem to resume revisions
+// POST /api/problems/:id/resume (and legacy alias /unretire) - Resume revisions
 // ------------------------------------------------------------------------------
-router.post('/problems/:id/unretire', authenticateToken, async (req, res) => {
+async function handleResumeProblem(req, res) {
   const userId = req.user.id;
   const problemId = req.params.id;
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuidRegex.test(problemId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
+  }
 
   try {
-    const { rowCount } = await pool.query(
-      `UPDATE problems SET revision_status = 'active', updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND user_id = $2`,
+    const { rows } = await pool.query(
+      `SELECT id, confidence_level FROM problems WHERE id = $1 AND user_id = $2`,
       [problemId, userId]
     );
 
-    if (rowCount === 0) {
+    if (rows.length === 0) {
       return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
     }
 
-    return res.json({ success: true, message: 'Problem restored to active revision schedule.' });
+    const stage = Math.max(1, parseInt(rows[0].confidence_level, 10) || 1);
+    const userToday = await getUserToday(userId);
+    const userIntervals = await getUserIntervals(userId);
+    const intervalDays = intervalForStage(stage, userIntervals);
+    const nextRevisionDate = addDays(userToday, intervalDays);
+
+    await pool.query(
+      `UPDATE problems
+       SET revision_status = 'active',
+           retired_reason = NULL,
+           next_revision_at = $1,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND user_id = $3`,
+      [nextRevisionDate, problemId, userId]
+    );
+
+    return res.json({
+      success: true,
+      revisionStatus: 'active',
+      retiredReason: null,
+      stage,
+      nextRevisionDate,
+      message: 'Problem restored to active revision schedule.',
+    });
   } catch (err) {
-    console.error('Unretire problem error:', err);
+    console.error('Resume problem error:', err);
     return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   }
-});
+}
+
+router.post('/problems/:id/resume', authenticateToken, handleResumeProblem);
+router.post('/problems/:id/unretire', authenticateToken, handleResumeProblem);
 
 // ------------------------------------------------------------------------------
 // POST /api/problems/:id/snooze - Snooze a problem's revision by preset option

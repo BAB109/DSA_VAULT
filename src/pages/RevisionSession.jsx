@@ -11,6 +11,7 @@ import { DifficultyBadge, StatusBadge } from '../components/Badges';
 import { Button, Textarea } from '../components/FormControls';
 import { Card, CardBody } from '../components/Card';
 import { LoadingState, ErrorState } from '../components/States';
+import { ConfirmModal } from '../components/Modal';
 
 export default function RevisionSession() {
   const navigate = useNavigate();
@@ -32,7 +33,10 @@ export default function RevisionSession() {
 
   // Submitting attempt
   const [submitting, setSubmitting] = useState(false);
-  const [lastResult, setLastResult] = useState(null); // { nextRevisionDate, reason }
+  const [lastResult, setLastResult] = useState(null); // { nextRevisionDate, reason, graduated }
+  const [retireConfirmOpen, setRetireConfirmOpen] = useState(false);
+  const [retiring, setRetiring] = useState(false);
+  const [toastMessage, setToastMessage] = useState(null);
 
   // Session summary stats
   const [sessionCompleted, setSessionCompleted] = useState(false);
@@ -142,13 +146,43 @@ export default function RevisionSession() {
       });
 
       setLastResult({
-        nextRevisionDate: res.nextRevisionDate || res.revision?.nextRevisionDate,
-        reason: res.revision?.reason || 'Scheduled',
+        graduated: Boolean(res.graduated),
+        nextRevisionDate: res.nextRevisionDate || res.revision?.nextRevisionDate || null,
+        reason: res.reason || res.revision?.reason || 'Scheduled',
       });
+
+      if (res.graduated) {
+        setToastMessage(`Mastered "${currentProblem.title}"! ${res.reason || ''}`.trim());
+        setTimeout(() => setToastMessage(null), 5000);
+      }
     } catch (err) {
       alert(err.message || 'Failed to record outcome.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // Stop revising active problem
+  const handleConfirmRetire = async () => {
+    if (!currentProblem) return;
+    setRetiring(true);
+    try {
+      await problemService.retireProblem(currentProblem.id);
+      const removedTitle = currentProblem.title;
+      setRetireConfirmOpen(false);
+      setToastMessage(`Stopped revising "${removedTitle}". You can resume anytime from Library.`);
+      setTimeout(() => setToastMessage(null), 5000);
+      if (currentIndex + 1 < problemsQueue.length) {
+        setCurrentIndex((prev) => prev + 1);
+      } else {
+        const totalElapsedMinutes = Math.max(1, Math.round((Date.now() - sessionSummary.startTime) / 60000));
+        setSessionSummary((prev) => ({ ...prev, totalMinutes: totalElapsedMinutes }));
+        setSessionCompleted(true);
+      }
+    } catch (err) {
+      alert(err.message || 'Failed to stop revising problem.');
+    } finally {
+      setRetiring(false);
     }
   };
 
@@ -235,6 +269,12 @@ export default function RevisionSession() {
 
   return (
     <div className="max-w-2xl mx-auto space-y-4 pb-16">
+      {toastMessage && (
+        <div role="status" className="fixed bottom-6 right-6 z-50 flex items-center gap-2 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-sm font-medium max-w-md">
+          <CheckCircle2 size={16} className="shrink-0" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
       {/* Top Session Navigation & Progress Bar */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
@@ -299,17 +339,27 @@ export default function RevisionSession() {
               <h2 className="text-lg sm:text-xl font-bold text-gray-900 leading-snug">
                 {currentProblem.title}
               </h2>
-              {currentProblem.problemUrl && (
-                <a
-                  href={currentProblem.problemUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="shrink-0 p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition-colors"
-                  title="Open Problem Link"
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRetireConfirmOpen(true)}
+                  className="px-2.5 py-1 text-xs font-medium text-gray-500 hover:text-gray-800 bg-white hover:bg-gray-100 border border-gray-200 rounded-lg transition-colors cursor-pointer"
+                  title="Stop revising this problem"
                 >
-                  <ExternalLink size={18} />
-                </a>
-              )}
+                  Stop revising this
+                </button>
+                {currentProblem.problemUrl && (
+                  <a
+                    href={currentProblem.problemUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-gray-100 rounded-lg transition-colors"
+                    title="Open Problem Link"
+                  >
+                    <ExternalLink size={18} />
+                  </a>
+                )}
+              </div>
             </div>
           </div>
 
@@ -447,7 +497,9 @@ export default function RevisionSession() {
                     <CheckCircle2 size={18} className="text-emerald-600 shrink-0 mt-0.5" />
                     <div className="space-y-1 min-w-0">
                       <p className="text-xs font-bold text-emerald-900">
-                        Scheduled for {lastResult.nextRevisionDate}
+                        {lastResult.graduated
+                          ? 'Graduated as Mastered!'
+                          : `Scheduled for ${lastResult.nextRevisionDate}`}
                       </p>
                       <p className="text-xs text-emerald-700 italic">
                         {lastResult.reason}
@@ -470,6 +522,15 @@ export default function RevisionSession() {
           )}
         </CardBody>
       </Card>
+
+      <ConfirmModal
+        isOpen={retireConfirmOpen}
+        onClose={() => setRetireConfirmOpen(false)}
+        onConfirm={handleConfirmRetire}
+        title="Stop Revising Problem"
+        message={`Stop revising "${currentProblem.title}"? It will be excluded from upcoming sessions until you click "Resume revising" in your Problem Library.`}
+        confirmLabel={retiring ? 'Stopping...' : 'Stop revising this'}
+      />
     </div>
   );
 }

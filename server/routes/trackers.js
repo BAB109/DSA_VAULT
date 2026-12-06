@@ -7,6 +7,7 @@ import { authenticateToken } from '../middleware/auth.js';
 import { requireAdmin } from './admin.js';
 import {
   dateInTz,
+  addDays,
   addDaysString,
   getTodayInTimezone,
 } from '../utils/dates.js';
@@ -15,8 +16,9 @@ import {
   getUserIntervals,
 } from './problems.js';
 import {
-  calculateNextRevision,
-} from '../services/scheduler.js';
+  getStartStage,
+  intervalForStage,
+} from '../services/revisionProfile.js';
 import {
   fetchTrackerJoinRequests,
   decideTrackerJoinRequest,
@@ -985,7 +987,7 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
   if (catalogIds.length > 0) {
     const { rows: libRows } = await pool.query(
       `SELECT p.id as problem_id, p.catalog_id, p.confidence_level as stage, p.next_revision_at,
-              p.solving_status as status,
+              p.solving_status as status, p.revision_status, p.retired_reason,
         (
           SELECT r.result
           FROM revisions r
@@ -1002,6 +1004,8 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
         problemId: lr.problem_id,
         stage: lr.stage,
         status: lr.status,
+        revisionStatus: lr.revision_status || 'active',
+        retiredReason: lr.retired_reason || null,
         nextRevisionAt: lr.next_revision_at ? (typeof lr.next_revision_at === 'string' ? lr.next_revision_at.split('T')[0] : lr.next_revision_at.toISOString().split('T')[0]) : null,
         lastResult: lr.last_result || null,
       });
@@ -1096,6 +1100,7 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
   if (catalogIds.length > 0) {
     const { rows: libRows } = await pool.query(
       `SELECT p.id as problem_id, p.catalog_id, p.confidence_level as stage, p.next_revision_at,
+              p.revision_status, p.retired_reason,
         (
           SELECT r.result
           FROM revisions r
@@ -1111,6 +1116,8 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
       myLibraryMap.set(lr.catalog_id, {
         problemId: lr.problem_id,
         stage: lr.stage,
+        revisionStatus: lr.revision_status || 'active',
+        retiredReason: lr.retired_reason || null,
         nextRevisionAt: lr.next_revision_at ? (typeof lr.next_revision_at === 'string' ? lr.next_revision_at.split('T')[0] : lr.next_revision_at.toISOString().split('T')[0]) : null,
         lastResult: lr.last_result || null,
       });
@@ -1194,6 +1201,9 @@ router.post(
 
     const userTz = await getUserTimezone(userId);
     const userIntervals = await getUserIntervals(userId);
+    const shouldRevise = typeof req.body?.revise === 'boolean'
+      ? req.body.revise
+      : (userIntervals.autoAddTrackerToRevision !== false);
 
     const client = await pool.connect();
     try {
@@ -1220,20 +1230,21 @@ router.post(
 
       let problemId;
       let nextRevisionAt = null;
+      let revisionStatus = 'active';
       let libraryCreated = false;
       const submissionTimestamp = new Date();
       const solvedDate = dateInTz(submissionTimestamp, userTz);
 
       if (probRes.rows.length === 0) {
-        // Case a: No library row exists -> Create with solving_status 'Not Rated', stage 1,
-        // and next_revision_at = today in user's tz + configured stage-1 interval via shared scheduler
-        const stageOneSched = calculateNextRevision({
-          outcome: 'Unable To Solve',
-          currentStage: 1,
-          configuredIntervals: userIntervals.intervals,
-          periodicInterval: userIntervals.periodicInterval,
-          baseDate: solvedDate,
-        });
+        // Case a: No library row exists -> initialize difficulty-calibrated stage & schedule
+        // (or retired/opted_out if revise is false), keeping solving_status 'Not Rated'.
+        const difficulty = assignment.difficulty || 'Medium';
+        const startStage = getStartStage(difficulty);
+        const computedNextRevAt = shouldRevise
+          ? addDays(solvedDate, intervalForStage(startStage, userIntervals))
+          : null;
+        const computedRevStatus = shouldRevise ? 'active' : 'retired';
+        const computedRetiredReason = shouldRevise ? null : 'opted_out';
 
         await client.query('SAVEPOINT sp_prob_insert');
         try {
@@ -1241,25 +1252,29 @@ router.post(
             `INSERT INTO problems (
               user_id, title, platform, problem_url, submission_url,
               difficulty, solving_status, time_taken_minutes, solved_at, catalog_id,
-              source, source_tracker_id, confidence_level, next_revision_at, can_solve_independently
-            ) VALUES ($1, $2, 'LeetCode', $3, $4, $5, 'Not Rated', NULL, $6, $7, 'tracker', $8, $9, $10, NULL)
+              source, source_tracker_id, confidence_level, next_revision_at,
+              revision_status, retired_reason, can_solve_independently
+            ) VALUES ($1, $2, 'LeetCode', $3, $4, $5, 'Not Rated', NULL, $6, $7, 'tracker', $8, $9, $10, $11, $12, NULL)
             RETURNING *`,
             [
               userId,
               assignment.title,
               `https://leetcode.com/problems/${assignment.slug}/`,
               trimmedUrl,
-              assignment.difficulty || 'Medium',
+              difficulty,
               solvedDate,
               assignment.catalog_id,
               trackerId,
-              stageOneSched.nextStage,
-              stageOneSched.nextDate,
+              startStage,
+              computedNextRevAt,
+              computedRevStatus,
+              computedRetiredReason,
             ]
           );
           await client.query('RELEASE SAVEPOINT sp_prob_insert');
           problemId = insertProb.rows[0].id;
-          nextRevisionAt = stageOneSched.nextDate;
+          nextRevisionAt = computedNextRevAt;
+          revisionStatus = computedRevStatus;
           libraryCreated = true;
         } catch (insertErr) {
           if (insertErr.code === '23505') {
@@ -1275,15 +1290,40 @@ router.post(
         }
       }
 
-      // Case b: Library row already exists -> leave schedule, status and stage completely untouched
+      // Case b: Library row already exists -> leave scheduled or retired rows untouched;
+      // initialize only if source='tracker', revision_status='active', next_revision_at IS NULL, and revise=true
       if (probRes.rows.length > 0 && !problemId) {
         const existingProb = probRes.rows[0];
         problemId = existingProb.id;
-        nextRevisionAt = existingProb.next_revision_at
+        const existingNextRev = existingProb.next_revision_at
           ? (typeof existingProb.next_revision_at === 'string'
             ? existingProb.next_revision_at.split('T')[0]
             : existingProb.next_revision_at.toISOString().split('T')[0])
           : null;
+        const existingRevStatus = existingProb.revision_status || 'active';
+
+        if (
+          existingNextRev === null &&
+          existingRevStatus === 'active' &&
+          existingProb.source === 'tracker' &&
+          shouldRevise
+        ) {
+          const diff = existingProb.difficulty || assignment.difficulty || 'Medium';
+          const startStage = getStartStage(diff);
+          nextRevisionAt = addDays(solvedDate, intervalForStage(startStage, userIntervals));
+          revisionStatus = 'active';
+          await client.query(
+            `UPDATE problems
+             SET confidence_level = $1,
+                 next_revision_at = $2,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $3`,
+            [startStage, nextRevisionAt, problemId]
+          );
+        } else {
+          nextRevisionAt = existingNextRev;
+          revisionStatus = existingRevStatus;
+        }
       }
 
       // Record submission and link it to the problem row
@@ -1306,6 +1346,7 @@ router.post(
         submission: subRes.rows[0],
         libraryCreated,
         nextRevisionAt,
+        revisionStatus,
       });
     } catch (err) {
       await client.query('ROLLBACK');

@@ -19,6 +19,7 @@ export const problemService = {
     if (params.topic) query.append('topic', params.topic);
     if (params.reviewed !== undefined && params.reviewed !== '') query.append('reviewed', params.reviewed);
     if (params.revision) query.append('revision', params.revision);
+    if (params.revisionState) query.append('revisionState', params.revisionState);
     if (params.source) query.append('source', params.source);
     if (params.never_revised) query.append('never_revised', params.never_revised);
     if (params.sort) query.append('sort', params.sort);
@@ -113,10 +114,19 @@ export const problemService = {
   },
 
   /**
+   * POST /api/problems/:id/resume
+   */
+  resumeProblem: async (id) => {
+    return apiClient(`/problems/${id}/resume`, {
+      method: 'POST',
+    });
+  },
+
+  /**
    * POST /api/problems/:id/unretire
    */
   unretireProblem: async (id) => {
-    return apiClient(`/problems/${id}/unretire`, {
+    return apiClient(`/problems/${id}/resume`, {
       method: 'POST',
     });
   },

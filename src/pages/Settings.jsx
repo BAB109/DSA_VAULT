@@ -154,6 +154,39 @@ export default function Settings() {
             </div>
           </div>
 
+          {/* Tracker & Auto-Graduation Preferences */}
+          <div className="space-y-3">
+            <label className="flex items-start justify-between gap-4 p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 cursor-pointer">
+              <div>
+                <p className="text-sm font-medium text-gray-900">Auto-add tracker problems to revision</p>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Automatically schedule newly submitted tracker problems for spaced repetition based on difficulty.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoAddTrackerToRevision !== false}
+                onChange={(e) => setSettings((s) => ({ ...s, autoAddTrackerToRevision: e.target.checked }))}
+                className="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+              />
+            </label>
+
+            <label className="flex items-start justify-between gap-4 p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 cursor-pointer">
+              <div>
+                <p className="text-sm font-medium text-gray-900">Auto-graduate mastered problems</p>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Retire problems as mastered after consecutive independent reviews (Easy: 2, Medium: 4, Hard: 5).
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoGraduate !== false}
+                onChange={(e) => setSettings((s) => ({ ...s, autoGraduate: e.target.checked }))}
+                className="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+              />
+            </label>
+          </div>
+
           <div className="space-y-4">
             {[1, 2, 3, 4, 5].map((stageNum, index) => {
               const fieldKey = `stage${stageNum}`;

@@ -381,6 +381,7 @@ export function computeUserAnalytics({
   let dueThisWeekCount = 0;
 
   problems.forEach((p) => {
+    if ((p.revision_status || p.revisionStatus || 'active') === 'retired') return;
     const nextRev = p.next_revision_at ? (typeof p.next_revision_at === 'string' ? p.next_revision_at.split('T')[0] : p.next_revision_at.toISOString().split('T')[0]) : p.assessment?.nextRevisionDate;
     if (!nextRev) return;
 
@@ -485,7 +486,8 @@ export function computeUserAnalytics({
     const isRated = isRatedProblem(p);
     const isInd = isIndependentlySolved(p);
     const nextRev = p.next_revision_at ? (typeof p.next_revision_at === 'string' ? p.next_revision_at.split('T')[0] : p.next_revision_at.toISOString().split('T')[0]) : p.assessment?.nextRevisionDate;
-    const isDue = Boolean(nextRev && nextRev <= todayStr);
+    const isActiveRevision = (p.revision_status || p.revisionStatus || 'active') !== 'retired';
+    const isDue = Boolean(isActiveRevision && nextRev && nextRev <= todayStr);
 
     // Check if this problem had a successful revision
     const pRevs = p.revisions || p.revisionHistory || [];

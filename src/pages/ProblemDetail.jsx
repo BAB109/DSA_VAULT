@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { problemService } from '../services/problemService';
 import { isValidDriveUrl } from '../utils/driveUrl';
-import { DifficultyBadge, StatusBadge, TopicTag, ConfidenceDots, ReviewBadge } from '../components/Badges';
+import { DifficultyBadge, StatusBadge, TopicTag, ConfidenceDots, ReviewBadge, RevisionStateBadge } from '../components/Badges';
 import { Card, CardHeader, CardBody } from '../components/Card';
 import { LoadingState, ErrorState } from '../components/States';
 import { Button } from '../components/FormControls';
@@ -25,8 +25,9 @@ function DriveNotesSection({ title, url }) {
   const handleToggleRetire = async () => {
     try {
       if (isRetired) {
-        await problemService.unretireProblem(problem.id);
+        await problemService.resumeProblem(problem.id);
       } else {
+        if (!confirm(`Stop revising "${problem.title}"? You can resume revising it later at any time.`)) return;
         await problemService.retireProblem(problem.id);
       }
       load();
@@ -117,8 +118,9 @@ export default function ProblemDetail() {
   const handleToggleRetire = async () => {
     try {
       if (isRetired) {
-        await problemService.unretireProblem(problem.id);
+        await problemService.resumeProblem(problem.id);
       } else {
+        if (!confirm(`Stop revising "${problem.title}"? You can resume revising it later at any time.`)) return;
         await problemService.retireProblem(problem.id);
       }
       load();
@@ -144,6 +146,7 @@ export default function ProblemDetail() {
               <h1 className="text-2xl font-bold text-gray-900">{problem.title}</h1>
               <DifficultyBadge difficulty={problem.difficulty} />
               <StatusBadge status={problem.status} />
+              <RevisionStateBadge revisionStatus={problem.revisionStatus} retiredReason={problem.retiredReason} />
               <ReviewBadge reviewed={improved.reviewed} />
               {problem.source === 'tracker' && (
                 <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
@@ -207,7 +210,7 @@ export default function ProblemDetail() {
                 : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
             }`}
           >
-            <Archive size={13} /> {isRetired ? 'Unretire Problem' : 'Retire Problem'}
+            <Archive size={13} /> {isRetired ? 'Resume revising' : 'Stop revising this'}
           </button>
           <Button size="sm" onClick={() => navigate(`/problems/${id}/edit`)}>
             <Edit2 size={13} /> Edit

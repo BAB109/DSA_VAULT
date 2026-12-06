@@ -12,7 +12,7 @@ import { problemService, settingsService } from '../services/problemService';
 import { Card, CardHeader, CardBody } from '../components/Card';
 import { DifficultyBadge, StatusBadge, TopicTag } from '../components/Badges';
 import { LoadingState, ErrorState } from '../components/States';
-import { Modal } from '../components/Modal';
+import { Modal, ConfirmModal } from '../components/Modal';
 import { Button, Select, Textarea, Input } from '../components/FormControls';
 import { useNavigate } from 'react-router-dom';
 
@@ -127,11 +127,12 @@ function RevisionRow({
               <Moon size={13} /> Snooze
             </button>
             <button
+              type="button"
               onClick={() => onRetire(problem)}
-              className="px-2 py-1.5 text-xs text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
-              title="Retire problem as mastered"
+              className="px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 rounded-lg border border-gray-200 transition-colors cursor-pointer"
+              title="Stop revising this problem"
             >
-              <Archive size={14} />
+              Stop revising this
             </button>
             <Button size="sm" onClick={() => onRecord(problem)}>
               Record Outcome
@@ -139,10 +140,11 @@ function RevisionRow({
           </>
         ) : (
           <button
+            type="button"
             onClick={() => onUnretire(problem)}
             className="px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition-colors cursor-pointer"
           >
-            Unretire
+            Resume revising
           </button>
         )}
       </div>
@@ -204,8 +206,10 @@ export default function RevisionCenter() {
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [savingReschedule, setSavingReschedule] = useState(false);
 
-  // Toast
+  // Toast & Confirm Stop Revising
   const [toastMessage, setToastMessage] = useState(null);
+  const [retireTarget, setRetireTarget] = useState(null);
+  const [retiring, setRetiring] = useState(false);
 
   // Fetch settings & topics
   useEffect(() => {
@@ -320,7 +324,10 @@ export default function RevisionCenter() {
         timeTaken: revTimeTaken ? parseInt(revTimeTaken, 10) : undefined,
       });
 
-      if (res?.revision?.reason) {
+      if (res?.graduated) {
+        setToastMessage(`Mastered "${recordTarget.title}"! ${res.reason || 'Retired from revision schedule.'}`);
+        setTimeout(() => setToastMessage(null), 6000);
+      } else if (res?.revision?.reason) {
         setToastMessage(res.revision.reason);
         setTimeout(() => setToastMessage(null), 6000);
       }
@@ -355,27 +362,39 @@ export default function RevisionCenter() {
     }
   };
 
-  // Retire / Unretire
-  const handleRetire = async (problem) => {
-    if (!confirm(`Retire "${problem.title}" as mastered? You can unretire it at any time.`)) return;
+  // Retire / Resume
+  const handleRetire = (problem) => {
+    setRetireTarget(problem);
+  };
+
+  const handleConfirmRetire = async () => {
+    if (!retireTarget) return;
+    setRetiring(true);
     try {
-      await problemService.retireProblem(problem.id);
-      setToastMessage(`"${problem.title}" retired as mastered.`);
+      await problemService.retireProblem(retireTarget.id);
+      setToastMessage(`Stopped revising "${retireTarget.title}". You can resume anytime from Library.`);
       setTimeout(() => setToastMessage(null), 5000);
+      setRetireTarget(null);
       load();
     } catch (err) {
-      alert(err.message || 'Failed to retire problem.');
+      alert(err.message || 'Failed to stop revising problem.');
+    } finally {
+      setRetiring(false);
     }
   };
 
   const handleUnretire = async (problem) => {
     try {
-      await problemService.unretireProblem(problem.id);
-      setToastMessage(`"${problem.title}" restored to active schedule.`);
+      const res = await problemService.resumeProblem(problem.id);
+      setToastMessage(
+        res?.nextRevisionDate
+          ? `"${problem.title}" resumed — next review scheduled for ${res.nextRevisionDate}.`
+          : `"${problem.title}" restored to active schedule.`
+      );
       setTimeout(() => setToastMessage(null), 5000);
       load();
     } catch (err) {
-      alert(err.message || 'Failed to unretire problem.');
+      alert(err.message || 'Failed to resume revising.');
     }
   };
 
@@ -755,11 +774,20 @@ export default function RevisionCenter() {
 
                       <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                         <button
+                          type="button"
                           onClick={() => handleOpenSnooze(item)}
-                          className="px-2 py-1 text-xs text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-200 transition-colors"
+                          className="px-2 py-1 text-xs text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 rounded-lg border border-amber-200 transition-colors cursor-pointer"
                           title="Snooze item"
                         >
                           <Moon size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRetire(item)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 rounded-lg border border-gray-200 transition-colors cursor-pointer"
+                          title="Stop revising this problem"
+                        >
+                          Stop revising this
                         </button>
                         <Button size="sm" onClick={() => handleOpenRecord(item)}>
                           Record Outcome
@@ -788,11 +816,19 @@ export default function RevisionCenter() {
                           </div>
                           <div className="flex items-center gap-2">
                             <button
+                              type="button"
                               onClick={() => handleOpenSnooze(item)}
-                              className="text-amber-700 hover:text-amber-900"
+                              className="text-amber-700 hover:text-amber-900 cursor-pointer"
                               title="Snooze"
                             >
                               <Moon size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRetire(item)}
+                              className="text-xs text-gray-500 hover:text-gray-800 hover:underline cursor-pointer"
+                            >
+                              Stop revising this
                             </button>
                             <Button size="xs" variant="outline" onClick={() => handleOpenRecord(item)}>
                               Solve Anyway
@@ -1145,6 +1181,16 @@ export default function RevisionCenter() {
           </div>
         </div>
       </Modal>
+
+      {/* ── Confirm Stop Revising Modal ── */}
+      <ConfirmModal
+        isOpen={Boolean(retireTarget)}
+        onClose={() => setRetireTarget(null)}
+        onConfirm={handleConfirmRetire}
+        title="Stop Revising Problem"
+        message={`Stop revising "${retireTarget?.title}"? It will be removed from your due reviews, and you can click "Resume revising" in your Problem Library at any time.`}
+        confirmLabel={retiring ? 'Stopping...' : 'Stop revising this'}
+      />
 
       {/* ── Manual Reschedule Modal ── */}
       <Modal
