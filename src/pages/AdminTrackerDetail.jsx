@@ -109,6 +109,11 @@ export default function AdminTrackerDetail() {
   const [auditLimit, setAuditLimit] = useState(50);
   const [auditError, setAuditError] = useState(null);
 
+  // Admin Submissions Tab State (admin sees all links)
+  const [submissionsList, setSubmissionsList] = useState([]);
+  const [submissionsLoading, setSubmissionsLoading] = useState(false);
+  const [submissionsError, setSubmissionsError] = useState(null);
+
   // ── Fetch Tracker & Sheet ──────────────────────────────────────────────────
   const fetchTracker = useCallback(async () => {
     try {
@@ -154,6 +159,19 @@ export default function AdminTrackerDetail() {
     }
   }, [trackerId, auditLimit]);
 
+  const fetchSubmissions = useCallback(async () => {
+    setSubmissionsLoading(true);
+    setSubmissionsError(null);
+    try {
+      const subs = await adminService.getSubmissions(trackerId);
+      setSubmissionsList(subs || []);
+    } catch (err) {
+      setSubmissionsError(err.message || 'Failed to load submissions.');
+    } finally {
+      setSubmissionsLoading(false);
+    }
+  }, [trackerId]);
+
   useEffect(() => {
     fetchTracker();
     fetchSheet();
@@ -162,8 +180,10 @@ export default function AdminTrackerDetail() {
   useEffect(() => {
     if (activeTab === 'activity') {
       fetchAudit();
+    } else if (activeTab === 'submissions') {
+      fetchSubmissions();
     }
-  }, [activeTab, fetchAudit]);
+  }, [activeTab, fetchAudit, fetchSubmissions]);
 
   // ── Debounced Catalog Search with Out-of-Order Guards ───────────────────────
   useEffect(() => {
@@ -479,6 +499,7 @@ export default function AdminTrackerDetail() {
             { id: 'requests', label: 'Join Requests', icon: UserPlus },
             { id: 'invites', label: 'Invite Links', icon: Key },
             { id: 'members', label: 'Members', icon: Users },
+            { id: 'submissions', label: 'Submissions', icon: ExternalLink },
             { id: 'activity', label: 'Activity & Audit', icon: Activity },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -1094,6 +1115,84 @@ export default function AdminTrackerDetail() {
       {/* ────────────────────────────────────────────────────────────────────── */}
       {activeTab === 'members' && (
         <TrackerMembers trackerId={trackerId} service={adminService} isAdmin={true} />
+      )}
+
+      {/* ────────────────────────────────────────────────────────────────────── */}
+      {/* TAB 5B: SUBMISSIONS (Admin sees all links)                            */}
+      {/* ────────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'submissions' && (
+        <Card>
+          <CardHeader
+            title="All Member Submissions"
+            subtitle="Administrators can view every member's submitted solution links across all assignments."
+            action={
+              <button
+                onClick={fetchSubmissions}
+                disabled={submissionsLoading}
+                className="p-1.5 text-gray-500 hover:text-gray-900 rounded-lg transition"
+                title="Refresh submissions"
+              >
+                <RefreshCw size={14} className={submissionsLoading ? 'animate-spin' : ''} />
+              </button>
+            }
+          />
+          <CardBody className="p-0">
+            {submissionsError && (
+              <div className="p-4 bg-rose-50 border-b border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle size={15} />
+                <span>{submissionsError}</span>
+              </div>
+            )}
+            {submissionsLoading ? (
+              <div className="p-5">
+                <TableSkeleton rows={5} cols={4} />
+              </div>
+            ) : submissionsList.length === 0 ? (
+              <div className="p-10 text-center text-xs text-gray-400">
+                No submissions recorded for this tracker yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto min-w-full">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase text-[10px]">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Problem</th>
+                      <th className="py-2.5 px-4">Member</th>
+                      <th className="py-2.5 px-4">Solution Link</th>
+                      <th className="py-2.5 px-4">Submitted</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {submissionsList.map((s) => (
+                      <tr key={s.id} className="hover:bg-gray-50/70">
+                        <td className="py-2.5 px-4 font-mono text-gray-500 whitespace-nowrap">{s.assignDate}</td>
+                        <td className="py-2.5 px-4 font-semibold text-gray-900">
+                          #{s.lcNumber} {s.title}
+                        </td>
+                        <td className="py-2.5 px-4 text-gray-700 whitespace-nowrap">{s.username}</td>
+                        <td className="py-2.5 px-4 max-w-xs truncate">
+                          <a
+                            href={s.solutionUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 underline truncate"
+                          >
+                            <span className="truncate">{s.solutionUrl}</span>
+                            <ExternalLink size={12} className="shrink-0" />
+                          </a>
+                        </td>
+                        <td className="py-2.5 px-4 text-gray-500 whitespace-nowrap">
+                          {new Date(s.submittedAt).toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardBody>
+        </Card>
       )}
 
       {/* ────────────────────────────────────────────────────────────────────── */}

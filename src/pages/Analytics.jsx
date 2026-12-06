@@ -110,7 +110,7 @@ export default function Analytics() {
         <MetricKpi
           label="Independent Solve Rate"
           value={`${metrics.independentSolvingRate || 0}%`}
-          sub={`${performance.totalSolvedIndependently || 0} solved without hints`}
+          sub={`${performance.totalSolvedIndependently || 0} of ${performance.totalRated ?? total} rated${performance.notRatedCount > 0 ? ` (${performance.notRatedCount} not rated yet)` : ''}`}
           icon={Sparkles}
           color="text-indigo-600"
           bg="bg-indigo-50"

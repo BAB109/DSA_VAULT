@@ -19,6 +19,8 @@ export const problemService = {
     if (params.topic) query.append('topic', params.topic);
     if (params.reviewed !== undefined && params.reviewed !== '') query.append('reviewed', params.reviewed);
     if (params.revision) query.append('revision', params.revision);
+    if (params.source) query.append('source', params.source);
+    if (params.never_revised) query.append('never_revised', params.never_revised);
     if (params.sort) query.append('sort', params.sort);
     if (params.page) query.append('page', params.page);
     if (params.limit) query.append('limit', params.limit);
@@ -61,6 +63,99 @@ export const problemService = {
   delete: async (id) => {
     return apiClient(`/problems/${id}`, {
       method: 'DELETE',
+    });
+  },
+
+  /**
+   * POST /api/problems/auto-link
+   */
+  autoLink: async () => {
+    return apiClient('/problems/auto-link', {
+      method: 'POST',
+    });
+  },
+
+  /**
+   * PUT /api/problems/:id/link
+   */
+  linkCatalog: async (id, catalogId) => {
+    return apiClient(`/problems/${id}/link`, {
+      method: 'PUT',
+      body: JSON.stringify({ catalogId }),
+    });
+  },
+
+  /**
+   * GET /api/today
+   */
+  getToday: async () => {
+    return apiClient('/today', {
+      method: 'GET',
+    });
+  },
+
+  /**
+   * GET /api/revisions/plan
+   */
+  getRevisionPlan: async () => {
+    return apiClient('/revisions/plan', {
+      method: 'GET',
+    });
+  },
+
+  /**
+   * POST /api/problems/:id/retire
+   */
+  retireProblem: async (id) => {
+    return apiClient(`/problems/${id}/retire`, {
+      method: 'POST',
+    });
+  },
+
+  /**
+   * POST /api/problems/:id/unretire
+   */
+  unretireProblem: async (id) => {
+    return apiClient(`/problems/${id}/unretire`, {
+      method: 'POST',
+    });
+  },
+
+  /**
+   * POST /api/problems/:id/snooze
+   */
+  snoozeProblem: async (id, option) => {
+    return apiClient(`/problems/${id}/snooze`, {
+      method: 'POST',
+      body: JSON.stringify({ option }),
+    });
+  },
+
+  /**
+   * POST /api/revisions/rebalance
+   */
+  rebalanceOverdue: async (apply = false) => {
+    return apiClient('/revisions/rebalance', {
+      method: 'POST',
+      body: JSON.stringify({ apply }),
+    });
+  },
+
+  /**
+   * GET /api/revisions/insights
+   */
+  getRevisionInsights: async () => {
+    return apiClient('/revisions/insights', {
+      method: 'GET',
+    });
+  },
+
+  /**
+   * GET /api/revisions/forecast
+   */
+  getRevisionForecast: async () => {
+    return apiClient('/revisions/forecast', {
+      method: 'GET',
     });
   },
 
@@ -128,6 +223,9 @@ export const settingsService = {
         },
         periodicInterval: serverSettings.periodicInterval ?? 30,
         timezone: serverSettings.timezone || defaultTz,
+        timezoneSource: serverSettings.timezoneSource || 'default',
+        schedulerVersion: serverSettings.schedulerVersion || 'classic',
+        dailyRevisionMinutes: serverSettings.dailyRevisionMinutes ?? 30,
       };
     } catch {
       return {
@@ -135,8 +233,17 @@ export const settingsService = {
         revisionIntervals: { stage1: 1, stage2: 3, stage3: 7, stage4: 14, stage5: 30 },
         periodicInterval: 30,
         timezone: defaultTz,
+        timezoneSource: 'default',
+        schedulerVersion: 'classic',
+        dailyRevisionMinutes: 30,
       };
     }
+  },
+  detectTimezone: async (detectedTz) => {
+    return apiClient('/settings/timezone-detect', {
+      method: 'PUT',
+      body: JSON.stringify({ timezone: detectedTz }),
+    });
   },
   update: async (data) => {
     const payload = {
@@ -153,6 +260,8 @@ export const settingsService = {
       dailyRevisionGoal: data.goals?.dailyRevisions ?? 2,
       weeklyGoal: data.goals?.weeklyProblems ?? 15,
       timezone: data.timezone,
+      schedulerVersion: data.schedulerVersion || 'classic',
+      dailyRevisionMinutes: data.dailyRevisionMinutes ?? 30,
     };
     return apiClient('/settings', {
       method: 'PUT',

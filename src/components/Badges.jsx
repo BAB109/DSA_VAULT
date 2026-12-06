@@ -14,20 +14,23 @@ export function DifficultyBadge({ difficulty }) {
 export function StatusBadge({ status }) {
   const map = {
     // New status values
-    'Solved Independently': 'bg-emerald-100 text-emerald-700',
-    'Solved With Hint':     'bg-blue-100 text-blue-700',
-    'Solved With Help':     'bg-amber-100 text-amber-700',
-    'Unable To Solve':      'bg-gray-100 text-gray-600',
+    'Solved Independently':  'bg-emerald-100 text-emerald-700',
+    'Solved With Hint':      'bg-blue-100 text-blue-700',
+    'Solved With Help':      'bg-amber-100 text-amber-700',
+    'Reviewed The Solution': 'bg-indigo-100 text-indigo-700',
+    'Unable To Solve':       'bg-gray-100 text-gray-600',
+    'Not Rated':             'bg-slate-100 text-slate-600 border border-slate-200',
     // Legacy fallbacks (keep for any old data)
-    'Solved':               'bg-emerald-100 text-emerald-700',
-    'Partially Solved':     'bg-amber-100 text-amber-700',
-    'Attempted':            'bg-blue-100 text-blue-700',
-    'Unsolved':             'bg-gray-100 text-gray-600',
+    'Solved':                'bg-emerald-100 text-emerald-700',
+    'Partially Solved':      'bg-amber-100 text-amber-700',
+    'Attempted':             'bg-blue-100 text-blue-700',
+    'Unsolved':              'bg-gray-100 text-gray-600',
   };
+  const label = status === 'Not Rated' ? 'Not rated yet' : status;
   const cls = map[status] ?? 'bg-gray-100 text-gray-600';
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>
-      {status}
+      {label}
     </span>
   );
 }

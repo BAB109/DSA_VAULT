@@ -11,6 +11,7 @@ import problemsRoutes from './routes/problems.js';
 import catalogRoutes from './routes/catalog.js';
 import trackerRoutes from './routes/trackers.js';
 import adminRoutes from './routes/admin.js';
+import todayRoutes from './routes/today.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,6 +92,7 @@ app.use('/api', problemsRoutes);
 app.use('/api/catalog', catalogRoutes);
 app.use('/api/trackers', trackerRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api', todayRoutes);
 
 // ── Serve Frontend in Single-Tier Deployment ──────────────────────────────────
 if (fs.existsSync(distPath)) {

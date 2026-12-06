@@ -1,6 +1,9 @@
 import crypto from 'crypto';
 import { pool } from '../../db/pool.js';
 import { parse } from 'csv-parse/sync';
+import { getTodayInTimezone, todayInTz, dateInTz } from '../utils/dates.js';
+
+export { getTodayInTimezone };
 
 export function generateInviteToken() {
   const rawToken = crypto.randomBytes(24).toString('base64url');
@@ -54,26 +57,6 @@ export async function fetchTrackerDetails(trackerId) {
     createdAt: tracker.created_at,
     created_at: tracker.created_at,
   };
-}
-
-export function getTodayInTimezone(timezone, date = new Date()) {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(date);
-  } catch {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(date);
-  }
 }
 
 export async function getMemberStats(trackerId, client = pool) {

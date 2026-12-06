@@ -6,6 +6,18 @@ import { pool } from '../../db/pool.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { requireAdmin } from './admin.js';
 import {
+  dateInTz,
+  addDaysString,
+  getTodayInTimezone,
+} from '../utils/dates.js';
+import {
+  getUserTimezone,
+  getUserIntervals,
+} from './problems.js';
+import {
+  calculateNextRevision,
+} from '../services/scheduler.js';
+import {
   fetchTrackerJoinRequests,
   decideTrackerJoinRequest,
   fetchTrackerInvites,
@@ -14,6 +26,8 @@ import {
   removeTrackerMember,
   getMemberStats,
 } from '../services/trackerAdminShared.js';
+
+export { getTodayInTimezone, addDaysString };
 
 const router = express.Router();
 
@@ -52,32 +66,6 @@ export function isDemoUser(user) {
     user?.username?.toLowerCase() === 'demo' ||
     user?.id === '00000000-0000-0000-0000-000000000001'
   );
-}
-
-export function getTodayInTimezone(timezone, date = new Date()) {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(date);
-  } catch {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(date);
-  }
-}
-
-export function addDaysString(dateStr, n) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + n));
-  return dt.toISOString().slice(0, 10);
 }
 
 function isValidHttpUrl(string) {
@@ -935,6 +923,7 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
   const { id: trackerId } = req.params;
   const userId = req.user.id;
   const timezone = req.tracker.timezone || 'Asia/Kolkata';
+  const isAdmin = Boolean(req.user?.is_admin) || (await checkIsAdmin(userId));
 
   // Generate assignments within transaction
   let genResult;
@@ -959,7 +948,7 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
   const { rows } = await pool.query(
     `SELECT a.id AS assignment_id, a.assign_date::text AS assign_date, a.catalog_id,
             c.lc_number, c.title, c.slug, c.difficulty, c.topic_tags,
-            s.id AS submission_id, s.submitted_at, s.solution_url, s.time_taken, s.notes
+            s.id AS submission_id, s.submitted_at, s.solution_url
      FROM tracker_assignments a
      JOIN catalog_problems c ON c.id = a.catalog_id
      LEFT JOIN submissions s ON s.assignment_id = a.id AND s.user_id = $1
@@ -982,38 +971,80 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
   let todaySubs = [];
   if (assignmentIds.length > 0) {
     const { rows: subRows } = await pool.query(
-      `SELECT assignment_id, user_id FROM submissions WHERE assignment_id = ANY($1)`,
+      `SELECT id, assignment_id, user_id, solution_url FROM submissions WHERE assignment_id = ANY($1)`,
       [assignmentIds]
     );
     todaySubs = subRows;
   }
-  const subKeySet = new Set(todaySubs.map((s) => `${s.assignment_id}:${s.user_id}`));
+  const subMap = new Map(
+    todaySubs.map((s) => [`${s.assignment_id}:${s.user_id}`, { id: s.id, solutionUrl: s.solution_url }])
+  );
 
-  const assignments = rows.map((r) => ({
-    assignmentId: r.assignment_id,
-    assignDate: r.assign_date,
-    catalogId: r.catalog_id,
-    lcNumber: r.lc_number,
-    title: r.title,
-    slug: r.slug,
-    difficulty: r.difficulty,
-    topicTags: r.topic_tags,
-    url: `https://leetcode.com/problems/${r.slug}/`,
-    membersStatus: trkMembers.map((m) => ({
-      userId: m.user_id,
-      username: m.username,
-      done: subKeySet.has(`${r.assignment_id}:${m.user_id}`),
-    })),
-    submission: r.submission_id
-      ? {
-        id: r.submission_id,
-        submittedAt: r.submitted_at,
-        solutionUrl: r.solution_url,
-        timeTaken: r.time_taken,
-        notes: r.notes,
-      }
-      : null,
-  }));
+  const catalogIds = [...new Set(rows.map((r) => r.catalog_id).filter(Boolean))];
+  let myLibraryMap = new Map();
+  if (catalogIds.length > 0) {
+    const { rows: libRows } = await pool.query(
+      `SELECT p.id as problem_id, p.catalog_id, p.confidence_level as stage, p.next_revision_at,
+              p.solving_status as status,
+        (
+          SELECT r.result
+          FROM revisions r
+          WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+          ORDER BY r.scheduled_at DESC, r.completed_at DESC
+          LIMIT 1
+        ) as last_result
+       FROM problems p
+       WHERE p.user_id = $1 AND p.catalog_id = ANY($2)`,
+      [userId, catalogIds]
+    );
+    for (const lr of libRows) {
+      myLibraryMap.set(lr.catalog_id, {
+        problemId: lr.problem_id,
+        stage: lr.stage,
+        status: lr.status,
+        nextRevisionAt: lr.next_revision_at ? (typeof lr.next_revision_at === 'string' ? lr.next_revision_at.split('T')[0] : lr.next_revision_at.toISOString().split('T')[0]) : null,
+        lastResult: lr.last_result || null,
+      });
+    }
+  }
+
+  const assignments = rows.map((r) => {
+    const callerSubmitted = Boolean(r.submission_id);
+    const canSeePeerLinks = callerSubmitted || isAdmin;
+
+    return {
+      assignmentId: r.assignment_id,
+      assignDate: r.assign_date,
+      catalogId: r.catalog_id,
+      lcNumber: r.lc_number,
+      title: r.title,
+      slug: r.slug,
+      difficulty: r.difficulty,
+      topicTags: r.topic_tags,
+      url: `https://leetcode.com/problems/${r.slug}/`,
+      myLibrary: myLibraryMap.get(r.catalog_id) || null,
+      membersStatus: trkMembers.map((m) => {
+        const peerSub = subMap.get(`${r.assignment_id}:${m.user_id}`);
+        const entry = {
+          userId: m.user_id,
+          username: m.username,
+          done: Boolean(peerSub),
+        };
+        // Spoiler protection: only include solutionUrl if caller submitted the assignment (or admin)
+        if (peerSub && canSeePeerLinks) {
+          entry.solutionUrl = peerSub.solutionUrl;
+        }
+        return entry;
+      }),
+      submission: r.submission_id
+        ? {
+          id: r.submission_id,
+          submittedAt: r.submitted_at,
+          solutionUrl: r.solution_url,
+        }
+        : null,
+    };
+  });
 
   return res.status(200).json({
     sheetEmpty: false,
@@ -1060,6 +1091,32 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
     [trackerId, todayStr, joinedDateStr, userId]
   );
 
+  const catalogIds = [...new Set(rows.map((r) => r.catalog_id).filter(Boolean))];
+  let myLibraryMap = new Map();
+  if (catalogIds.length > 0) {
+    const { rows: libRows } = await pool.query(
+      `SELECT p.id as problem_id, p.catalog_id, p.confidence_level as stage, p.next_revision_at,
+        (
+          SELECT r.result
+          FROM revisions r
+          WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+          ORDER BY r.scheduled_at DESC, r.completed_at DESC
+          LIMIT 1
+        ) as last_result
+       FROM problems p
+       WHERE p.user_id = $1 AND p.catalog_id = ANY($2)`,
+      [userId, catalogIds]
+    );
+    for (const lr of libRows) {
+      myLibraryMap.set(lr.catalog_id, {
+        problemId: lr.problem_id,
+        stage: lr.stage,
+        nextRevisionAt: lr.next_revision_at ? (typeof lr.next_revision_at === 'string' ? lr.next_revision_at.split('T')[0] : lr.next_revision_at.toISOString().split('T')[0]) : null,
+        lastResult: lr.last_result || null,
+      });
+    }
+  }
+
   const pending = rows.map((r) => ({
     assignmentId: r.assignment_id,
     assignDate: r.assign_date,
@@ -1070,6 +1127,7 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
     difficulty: r.difficulty,
     topicTags: r.topic_tags,
     url: `https://leetcode.com/problems/${r.slug}/`,
+    myLibrary: myLibraryMap.get(r.catalog_id) || null,
   }));
 
   return res.status(200).json({
@@ -1078,7 +1136,7 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
   });
 });
 
-// POST /api/trackers/:id/assignments/:assignmentId/submit - Submit solution
+// POST /api/trackers/:id/assignments/:assignmentId/submit - Submit solution URL only
 router.post(
   '/:id/assignments/:assignmentId/submit',
   (req, res, next) => {
@@ -1089,15 +1147,16 @@ router.post(
   },
   requireTrackerMember,
   async (req, res) => {
-
     const { id: trackerId, assignmentId } = req.params;
     if (!isValidUUID(assignmentId)) {
       return res.status(404).json({ error: 'NOT_FOUND', message: 'Assignment not found.' });
     }
 
-    const { solutionUrl, timeTaken, notes } = req.body || {};
+    // URL-only submission: ignore outcome, confidence, timeTaken, notes if sent
+    const rawUrl = req.body?.solutionUrl;
+    const trimmedUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
 
-    if (!solutionUrl || typeof solutionUrl !== 'string' || !isValidHttpUrl(solutionUrl)) {
+    if (!trimmedUrl || !isValidHttpUrl(trimmedUrl)) {
       return res.status(400).json({
         error: 'INVALID_URL',
         message: 'solutionUrl is required and must begin with http:// or https://',
@@ -1109,9 +1168,9 @@ router.post(
     // Check assignment exists and belongs to this tracker
     const assignRes = await pool.query(
       `SELECT a.*, c.title, c.slug, c.difficulty
-     FROM tracker_assignments a
-     JOIN catalog_problems c ON c.id = a.catalog_id
-     WHERE a.id = $1 AND a.tracker_id = $2`,
+       FROM tracker_assignments a
+       JOIN catalog_problems c ON c.id = a.catalog_id
+       WHERE a.id = $1 AND a.tracker_id = $2`,
       [assignmentId, trackerId]
     );
 
@@ -1121,7 +1180,7 @@ router.post(
 
     const assignment = assignRes.rows[0];
 
-    // Check if already submitted
+    // Pre-check if already submitted
     const subCheck = await pool.query(
       'SELECT id FROM submissions WHERE user_id = $1 AND assignment_id = $2',
       [userId, assignmentId]
@@ -1133,50 +1192,110 @@ router.post(
       });
     }
 
+    const userTz = await getUserTimezone(userId);
+    const userIntervals = await getUserIntervals(userId);
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
 
-      // Create or reuse the caller's own problems row via catalog_id
-      const probCheck = await client.query(
-        'SELECT id FROM problems WHERE user_id = $1 AND catalog_id = $2 LIMIT 1',
+      // Re-check submission under transaction to prevent race conditions
+      const subCheckTx = await client.query(
+        'SELECT id FROM submissions WHERE user_id = $1 AND assignment_id = $2 FOR UPDATE',
+        [userId, assignmentId]
+      );
+      if (subCheckTx.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'ALREADY_SUBMITTED',
+          message: 'You have already submitted for this assignment.',
+        });
+      }
+
+      // Query existing problem row for this user and catalog problem
+      let probRes = await client.query(
+        'SELECT * FROM problems WHERE user_id = $1 AND catalog_id = $2 FOR UPDATE',
         [userId, assignment.catalog_id]
       );
 
       let problemId;
-      if (probCheck.rows.length > 0) {
-        problemId = probCheck.rows[0].id;
-      } else {
-        const insertProb = await client.query(
-          `INSERT INTO problems (
-           user_id, title, platform, problem_url, submission_url,
-           difficulty, solving_status, time_taken_minutes, solved_at, catalog_id
-         ) VALUES ($1, $2, 'LeetCode', $3, $4, $5, 'Solved Independently', $6, CURRENT_DATE, $7)
-         RETURNING id`,
-          [
-            userId,
-            assignment.title,
-            `https://leetcode.com/problems/${assignment.slug}/`,
-            solutionUrl,
-            assignment.difficulty || 'Medium',
-            timeTaken ? parseInt(timeTaken, 10) : null,
-            assignment.catalog_id,
-          ]
-        );
-        problemId = insertProb.rows[0].id;
+      let nextRevisionAt = null;
+      let libraryCreated = false;
+      const submissionTimestamp = new Date();
+      const solvedDate = dateInTz(submissionTimestamp, userTz);
+
+      if (probRes.rows.length === 0) {
+        // Case a: No library row exists -> Create with solving_status 'Not Rated', stage 1,
+        // and next_revision_at = today in user's tz + configured stage-1 interval via shared scheduler
+        const stageOneSched = calculateNextRevision({
+          outcome: 'Unable To Solve',
+          currentStage: 1,
+          configuredIntervals: userIntervals.intervals,
+          periodicInterval: userIntervals.periodicInterval,
+          baseDate: solvedDate,
+        });
+
+        await client.query('SAVEPOINT sp_prob_insert');
+        try {
+          const insertProb = await client.query(
+            `INSERT INTO problems (
+              user_id, title, platform, problem_url, submission_url,
+              difficulty, solving_status, time_taken_minutes, solved_at, catalog_id,
+              source, source_tracker_id, confidence_level, next_revision_at, can_solve_independently
+            ) VALUES ($1, $2, 'LeetCode', $3, $4, $5, 'Not Rated', NULL, $6, $7, 'tracker', $8, $9, $10, NULL)
+            RETURNING *`,
+            [
+              userId,
+              assignment.title,
+              `https://leetcode.com/problems/${assignment.slug}/`,
+              trimmedUrl,
+              assignment.difficulty || 'Medium',
+              solvedDate,
+              assignment.catalog_id,
+              trackerId,
+              stageOneSched.nextStage,
+              stageOneSched.nextDate,
+            ]
+          );
+          await client.query('RELEASE SAVEPOINT sp_prob_insert');
+          problemId = insertProb.rows[0].id;
+          nextRevisionAt = stageOneSched.nextDate;
+          libraryCreated = true;
+        } catch (insertErr) {
+          if (insertErr.code === '23505') {
+            // Concurrent submit created row -> rollback savepoint & reuse existing row
+            await client.query('ROLLBACK TO SAVEPOINT sp_prob_insert');
+            probRes = await client.query(
+              'SELECT * FROM problems WHERE user_id = $1 AND catalog_id = $2 FOR UPDATE',
+              [userId, assignment.catalog_id]
+            );
+          } else {
+            throw insertErr;
+          }
+        }
       }
 
-      // Insert into submissions
+      // Case b: Library row already exists -> leave schedule, status and stage completely untouched
+      if (probRes.rows.length > 0 && !problemId) {
+        const existingProb = probRes.rows[0];
+        problemId = existingProb.id;
+        nextRevisionAt = existingProb.next_revision_at
+          ? (typeof existingProb.next_revision_at === 'string'
+            ? existingProb.next_revision_at.split('T')[0]
+            : existingProb.next_revision_at.toISOString().split('T')[0])
+          : null;
+      }
+
+      // Record submission and link it to the problem row
       const subRes = await client.query(
-        `INSERT INTO submissions (user_id, assignment_id, solution_url, time_taken, notes, problem_id)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, submitted_at, solution_url, time_taken, notes, problem_id`,
+        `INSERT INTO submissions (user_id, assignment_id, submitted_at, solution_url, time_taken, notes, problem_id)
+         VALUES ($1, $2, $3, $4, NULL, NULL, $5)
+         RETURNING id, submitted_at, solution_url, problem_id`,
         [
           userId,
           assignmentId,
-          solutionUrl,
-          timeTaken ? parseInt(timeTaken, 10) : null,
-          notes || null,
+          submissionTimestamp,
+          trimmedUrl,
           problemId,
         ]
       );
@@ -1185,6 +1304,93 @@ router.post(
       return res.status(201).json({
         message: 'Submission recorded successfully.',
         submission: subRes.rows[0],
+        libraryCreated,
+        nextRevisionAt,
+      });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      if (err.code === '23505' && err.constraint === 'submissions_user_id_assignment_id_key') {
+        return res.status(409).json({
+          error: 'ALREADY_SUBMITTED',
+          message: 'You have already submitted for this assignment.',
+        });
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+);
+
+// PUT /api/trackers/:id/submissions/:submissionId - Edit solutionUrl (submitter only)
+router.put(
+  '/:id/submissions/:submissionId',
+  (req, res, next) => {
+    if (isDemoUser(req.user)) {
+      return res.status(403).json({ error: 'FORBIDDEN', message: 'Demo user cannot edit submissions.' });
+    }
+    next();
+  },
+  requireTrackerMember,
+  async (req, res) => {
+    const { id: trackerId, submissionId } = req.params;
+    const userId = req.user.id;
+
+    if (!isValidUUID(submissionId)) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Submission not found.' });
+    }
+
+    // Verify submission exists within this tracker and belongs to the caller (anyone else gets 404)
+    const { rows: existingRows } = await pool.query(
+      `SELECT s.id, s.user_id, s.assignment_id, s.solution_url, s.problem_id
+       FROM submissions s
+       JOIN tracker_assignments a ON a.id = s.assignment_id
+       WHERE s.id = $1 AND a.tracker_id = $2`,
+      [submissionId, trackerId]
+    );
+
+    if (existingRows.length === 0 || existingRows[0].user_id !== userId) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Submission not found.' });
+    }
+
+    const existing = existingRows[0];
+    const rawUrl = req.body?.solutionUrl;
+    const trimmedUrl = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+
+    if (!trimmedUrl || !isValidHttpUrl(trimmedUrl)) {
+      return res.status(400).json({
+        error: 'INVALID_URL',
+        message: 'solutionUrl is required and must begin with http:// or https://',
+      });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const { rows: updatedRows } = await client.query(
+        `UPDATE submissions
+         SET solution_url = $1
+         WHERE id = $2 AND user_id = $3
+         RETURNING id, assignment_id, submitted_at, solution_url, problem_id`,
+        [trimmedUrl, submissionId, userId]
+      );
+
+      if (existing.problem_id) {
+        // Keep linked tracker-created library problem's submission_url in sync if unchanged manually,
+        // without altering schedule, stage, or solving_status.
+        await client.query(
+          `UPDATE problems
+           SET submission_url = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2 AND user_id = $3 AND source = 'tracker' AND submission_url = $4`,
+          [trimmedUrl, existing.problem_id, userId, existing.solution_url]
+        );
+      }
+
+      await client.query('COMMIT');
+      return res.status(200).json({
+        message: 'Solution link updated.',
+        submission: updatedRows[0],
       });
     } catch (err) {
       await client.query('ROLLBACK');
@@ -1192,7 +1398,8 @@ router.post(
     } finally {
       client.release();
     }
-  });
+  }
+);
 
 // GET /api/trackers/:id/board - Leaderboard / member stats (done today, pending count, streak)
 router.get('/:id/board', requireTrackerMember, async (req, res) => {

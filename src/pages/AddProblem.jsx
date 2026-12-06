@@ -41,11 +41,6 @@ const TOPIC_SUGGESTIONS = [
   'Segment Tree', 'Bit Manipulation', 'Math', 'Design',
 ];
 
-const REVISION_INTERVALS = { 1: 1, 2: 3, 3: 7, 4: 14, 5: 30 };
-
-const computeRevisionDate = (confidence) =>
-  format(addDays(new Date(), REVISION_INTERVALS[confidence] ?? 1), 'yyyy-MM-dd');
-
 // ─── Initial form factory ─────────────────────────────────────────────────────
 
 const makeInitialForm = () => ({
@@ -82,7 +77,7 @@ const makeInitialForm = () => ({
     confidenceRating: 3,
     canSolveAgain: true,
     mistakeCategories: [],
-    nextRevisionDate: computeRevisionDate(3),
+    nextRevisionDate: '',
   },
 });
 
@@ -718,7 +713,6 @@ export default function AddProblem() {
               value={form.assessment.confidenceRating}
               onChange={(v) => {
                 setNested('assessment', 'confidenceRating', v);
-                setNested('assessment', 'nextRevisionDate', computeRevisionDate(v));
               }}
             />
           </FullWidth>

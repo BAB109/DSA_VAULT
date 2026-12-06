@@ -26,6 +26,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'vault_admin_secret_pass_12
 const ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || 'vault_admin_jwt_secret_super_secure_32_chars!';
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'vault_admin').trim();
 const JWT_SECRET = process.env.JWT_SECRET || 'fallback_development_secret_change_in_production';
+const baseIpOctet = (Date.now() % 200) + 1;
 
 // Capture all response bodies and logs to verify no secrets are leaked
 const recordedResponseBodies = [];
@@ -59,6 +60,7 @@ async function req(path, options = {}, token = null) {
   const url = `${BASE_URL}${path}`;
   const headers = {
     'Content-Type': 'application/json',
+    'X-Forwarded-For': `10.99.${baseIpOctet}.1`,
     ...(options.headers || {}),
   };
   if (token) {
@@ -254,8 +256,8 @@ async function runAdminAuthTests() {
     resetLoginFailureTracking();
 
     const victimUser = `victim_${timestamp}`;
-    const attackerIp1 = '198.51.100.1';
-    const legitimateIp = '203.0.113.5';
+    const attackerIp1 = `198.51.100.${(timestamp % 40) + 1}`;
+    const legitimateIp = `203.0.113.${(timestamp % 40) + 1}`;
 
     // 1. Send 5 failed attempts from attackerIp1 for victimUser
     for (let i = 1; i <= 5; i++) {
@@ -294,7 +296,7 @@ async function runAdminAuthTests() {
     assert.strictEqual(legitAdminRes.status, 200, `Legitimate admin login from different IP must succeed during attack, got ${legitAdminRes.status}`);
 
     // 3. Per-IP cap of 20 failures across various usernames
-    const spamIp = '198.51.100.99';
+    const spamIp = `198.51.100.${(timestamp % 150) + 50}`;
     for (let i = 1; i <= 20; i++) {
       const res = await req('/auth/login', {
         method: 'POST',
@@ -405,6 +407,7 @@ async function runAdminAuthTests() {
       method: 'POST',
       body: JSON.stringify({ username: ADMIN_USERNAME, password: ADMIN_PASSWORD }),
     });
+    assert.strictEqual(adminTokenLogin.status, 200, `Admin login in test h failed: ${JSON.stringify(adminTokenLogin.data)}`);
     const adminUserToken = adminTokenLogin.data.token;
 
     const meRes = await req('/auth/me', { method: 'GET' }, adminUserToken);

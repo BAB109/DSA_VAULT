@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { format, addDays } from 'date-fns';
-import { ExternalLink, ArrowLeft } from 'lucide-react';
+import { ExternalLink, ArrowLeft, Link as LinkIcon, Check, X, Search } from 'lucide-react';
 import { problemService } from '../services/problemService';
 import { validateDriveUrl, isValidDriveUrl } from '../utils/driveUrl';
 import {
@@ -17,7 +17,9 @@ const SOLVING_STATUSES = [
   { value: 'Solved Independently', label: 'Solved independently' },
   { value: 'Solved With Hint', label: 'Solved with a hint' },
   { value: 'Solved With Help', label: 'Solved with help' },
+  { value: 'Reviewed The Solution', label: 'Reviewed the solution' },
   { value: 'Unable To Solve', label: 'Unable to solve' },
+  { value: 'Not Rated', label: 'Not rated yet' },
 ];
 
 const MISTAKE_CATEGORIES = [
@@ -96,6 +98,27 @@ export default function EditProblem() {
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
   const [topicSuggestions, setTopicSuggestions] = useState(TOPIC_SUGGESTIONS);
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogResults, setCatalogResults] = useState([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [selectedCatalog, setSelectedCatalog] = useState(null);
+
+  const searchCatalog = async (q) => {
+    setCatalogQuery(q);
+    if (!q || !q.trim()) {
+      setCatalogResults([]);
+      return;
+    }
+    setCatalogLoading(true);
+    try {
+      const results = await problemService.searchCatalog(q);
+      setCatalogResults(results || []);
+    } catch {
+      setCatalogResults([]);
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
 
   useEffect(() => {
     problemService.getTopics()
@@ -177,6 +200,81 @@ export default function EditProblem() {
 
       {/* A. Problem Details */}
       <FormSection title="A. Problem Details">
+        <FullWidth>
+          <div className="p-3.5 bg-gray-50/70 border border-gray-200/80 rounded-xl space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-gray-700 flex items-center gap-1.5">
+                <LinkIcon size={14} className="text-indigo-600" />
+                Linked LeetCode Problem
+              </label>
+              {form.catalogId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    set('catalogId', null);
+                    setSelectedCatalog(null);
+                  }}
+                  className="text-xs text-red-600 hover:text-red-700 underline cursor-pointer"
+                >
+                  Unlink
+                </button>
+              )}
+            </div>
+
+            {form.catalogId ? (
+              <div className="flex items-center gap-2 p-2 bg-white border border-gray-200 rounded-lg">
+                <span className="text-xs font-mono font-medium text-gray-400">
+                  {selectedCatalog?.lc_number ? `#${selectedCatalog.lc_number}` : `Catalog #${form.catalogId}`}
+                </span>
+                <span className="text-xs font-semibold text-gray-800">
+                  {selectedCatalog?.title || form.title}
+                </span>
+                <span className="ml-auto text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded font-medium">
+                  Linked
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={catalogQuery}
+                    onChange={(e) => searchCatalog(e.target.value)}
+                    placeholder="Search LeetCode problem # or name to link..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-gray-200 rounded-lg outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-100"
+                  />
+                  <Search size={14} className="absolute left-2.5 top-2 text-gray-400" />
+                </div>
+                {catalogLoading && <p className="text-[11px] text-gray-400">Searching...</p>}
+                {catalogResults.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto space-y-1 bg-white border border-gray-200 rounded-lg p-1.5">
+                    {catalogResults.map((item) => (
+                      <button
+                        type="button"
+                        key={item.id}
+                        onClick={() => {
+                          set('catalogId', item.id);
+                          setSelectedCatalog(item);
+                          setCatalogQuery('');
+                          setCatalogResults([]);
+                        }}
+                        className="w-full text-left p-1.5 text-xs hover:bg-indigo-50 rounded flex items-center justify-between group cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono text-gray-400">#{item.lc_number}</span>
+                          <span className="font-medium text-gray-800 truncate">{item.title}</span>
+                        </div>
+                        <span className="text-[10px] text-indigo-600 font-semibold group-hover:underline shrink-0">
+                          Select
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </FullWidth>
         <FullWidth>
           <Input label="Title" required value={form.title} onChange={(e) => set('title', e.target.value)} error={errors.title} />
         </FullWidth>

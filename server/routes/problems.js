@@ -7,7 +7,15 @@ import {
   DEFAULT_PERIODIC_INTERVAL,
   REVISION_OUTCOMES,
 } from '../services/scheduler.js';
-import { computeUserAnalytics, isSolvedProblem } from '../services/analyticsService.js';
+import { calculateNextRevisionAdaptive } from '../services/schedulerAdaptive.js';
+import {
+  todayInTz,
+  dateInTz,
+  addDays,
+  isValidTimezone,
+} from '../utils/dates.js';
+import { autoLinkProblemsForUser } from '../services/autoLinkService.js';
+import { isSolvedProblem, computeUserAnalytics } from '../services/analyticsService.js';
 
 const router = express.Router();
 
@@ -19,6 +27,40 @@ const memoryProblems = new Map();
 const memoryProblemTopics = new Map(); // problem_id -> Set of topic strings
 const memoryRevisions = new Map();      // id -> revision object
 const memoryMistakes = new Map();       // problem_id -> Set of mistake strings
+const memoryUserSettings = new Map();
+
+/**
+ * Helper to fetch a user's configured timezone and determine "today" in their timezone.
+ * Invalid stored values fall back safely to 'UTC'.
+ */
+export async function getUserTimezone(userId) {
+  try {
+    const { rows } = await pool.query(
+      'SELECT timezone, timezone_source FROM user_settings WHERE user_id = $1',
+      [userId]
+    );
+    if (rows.length > 0 && rows[0].timezone) {
+      const tz = rows[0].timezone.trim();
+      return isValidTimezone(tz) ? tz : 'UTC';
+    }
+  } catch {}
+
+  const mem = memoryUserSettings.get(userId);
+  if (mem && mem.timezone) {
+    const tz = String(mem.timezone).trim();
+    return isValidTimezone(tz) ? tz : 'UTC';
+  }
+
+  return 'UTC';
+}
+
+/**
+ * Returns today's 'YYYY-MM-DD' formatted date in the user's configured timezone.
+ */
+export async function getUserToday(userId) {
+  const tz = await getUserTimezone(userId);
+  return todayInTz(tz);
+}
 
 /**
  * Predefined standard topics list
@@ -40,9 +82,11 @@ export const VALID_STATUSES = [
   'Solved With Hint',
   'Solved With Help',
   'Reviewed Solution',
+  'Reviewed The Solution',
   'Unsolved',
   'Attempted',
   'Unable To Solve',
+  'Not Rated',
 ];
 
 const ALLOWED_GDRIVE_HOSTS = ['drive.google.com', 'docs.google.com'];
@@ -101,12 +145,51 @@ export function validateDriveUrl(raw, fieldName) {
 }
 
 /**
+ * Schedule initial problem confidence and next revision date
+ */
+export function scheduleInitialProblem({ outcome, confidence, baseDate, userIntervals }) {
+  const confLevel = confidence ? parseInt(confidence, 10) : 3;
+  const initialOutcome = outcome || 'Solved Independently';
+  const computed = calculateNextRevision({
+    outcome: initialOutcome,
+    currentStage: confLevel,
+    configuredIntervals: userIntervals?.intervals || DEFAULT_INTERVALS,
+    periodicInterval: userIntervals?.periodicInterval || DEFAULT_PERIODIC_INTERVAL,
+    baseDate,
+  });
+  return {
+    stage: confLevel,
+    nextRevisionDate: computed.nextDate,
+  };
+}
+
+/**
  * Helper to transform DB row or memory object to frontend format
  */
-function formatProblem(p, topics = [], mistakes = [], revisions = []) {
+function formatProblem(p, topics = [], mistakes = [], revisions = [], trackerHistory = []) {
+  const lapses = parseInt(p.lapse_count, 10) || 0;
+  // Compute isLeech: 3 or more lapses among last 6 attempts
+  let isLeech = false;
+  if (revisions && revisions.length > 0) {
+    const last6 = revisions.slice(0, 6);
+    const revLapses = last6.filter((r) => r.result === 'Reviewed The Solution' || r.result === 'Unable To Solve').length;
+    isLeech = revLapses >= 3;
+  } else if (lapses >= 3) {
+    isLeech = true;
+  }
+
   return {
     id: p.id,
     catalogId: p.catalog_id != null ? Number(p.catalog_id) : (p.catalogId != null ? Number(p.catalogId) : null),
+    source: p.source || 'manual',
+    sourceTrackerId: p.source_tracker_id || p.sourceTrackerId || null,
+    sourceTrackerName: p.source_tracker_name || p.sourceTrackerName || null,
+    stage: p.confidence_level ?? (p.stage ?? p.assessment?.confidenceRating ?? 3),
+    ease: p.ease != null ? parseFloat(p.ease) : 1.00,
+    lapseCount: lapses,
+    isLeech,
+    revisionStatus: p.revision_status || 'active',
+    lastResult: p.last_result || p.lastResult || (revisions.length > 0 ? revisions[0].result : null),
     title: p.title,
     platform: p.platform,
     problemUrl: p.problem_url || p.problemUrl,
@@ -132,12 +215,15 @@ function formatProblem(p, topics = [], mistakes = [], revisions = []) {
       keyInsight: p.key_insight ?? (p.improvedSolution?.keyInsight || ''),
     },
     assessment: {
-      confidenceRating: p.confidence_level ?? (p.assessment?.confidenceRating || 3),
-      canSolveAgain: Boolean(p.can_solve_independently ?? p.assessment?.canSolveAgain ?? true),
+      confidenceRating: p.confidence_level ?? (p.assessment?.confidenceRating ?? 3),
+      canSolveAgain: (p.solving_status || p.status) === 'Not Rated'
+        ? false
+        : Boolean(p.can_solve_independently ?? p.assessment?.canSolveAgain ?? true),
       mistakeCategories: mistakes,
       nextRevisionDate: p.next_revision_at ? (typeof p.next_revision_at === 'string' ? p.next_revision_at.split('T')[0] : p.next_revision_at.toISOString().split('T')[0]) : (p.assessment?.nextRevisionDate || ''),
     },
     revisionHistory: revisions,
+    trackerHistory: trackerHistory || [],
     createdAt: p.created_at ? (typeof p.created_at === 'string' ? p.created_at : p.created_at.toISOString()) : new Date().toISOString(),
   };
 }
@@ -168,12 +254,14 @@ router.get('/problems', authenticateToken, async (req, res) => {
     topic,
     reviewed,
     revision,
+    source,
+    never_revised,
     sort = 'newest',
     page,
     limit,
   } = req.query;
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = await getUserToday(userId);
   const pageNum = page ? Math.max(1, parseInt(page, 10)) : null;
   const limitNum = limit ? Math.max(1, parseInt(limit, 10)) : null;
 
@@ -197,19 +285,28 @@ router.get('/problems', authenticateToken, async (req, res) => {
       params.push(status);
       whereClauses.push(`p.solving_status = $${params.length}`);
     }
+    if (source && source !== 'all') {
+      params.push(source);
+      whereClauses.push(`p.source = $${params.length}`);
+    }
+    if (never_revised === 'true' || never_revised === true) {
+      whereClauses.push(`NOT EXISTS (
+        SELECT 1 FROM revisions r WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+      )`);
+    }
     if (reviewed !== undefined && reviewed !== '') {
       params.push(reviewed === 'true' || reviewed === true);
       whereClauses.push(`p.reviewed_better_solution = $${params.length}`);
     }
     if (revision === 'due') {
       params.push(todayStr);
-      whereClauses.push(`p.next_revision_at IS NOT NULL AND p.next_revision_at <= $${params.length}`);
+      whereClauses.push(`p.revision_status = 'active' AND p.next_revision_at IS NOT NULL AND p.next_revision_at <= $${params.length}`);
     } else if (revision === 'overdue') {
       params.push(todayStr);
-      whereClauses.push(`p.next_revision_at IS NOT NULL AND p.next_revision_at < $${params.length}`);
+      whereClauses.push(`p.revision_status = 'active' AND p.next_revision_at IS NOT NULL AND p.next_revision_at < $${params.length}`);
     } else if (revision === 'upcoming') {
       params.push(todayStr);
-      whereClauses.push(`p.next_revision_at IS NOT NULL AND p.next_revision_at > $${params.length}`);
+      whereClauses.push(`p.revision_status = 'active' AND p.next_revision_at IS NOT NULL AND p.next_revision_at > $${params.length}`);
     }
     if (topic) {
       params.push(topic);
@@ -234,6 +331,14 @@ router.get('/problems', authenticateToken, async (req, res) => {
 
     let queryText = `
       SELECT p.*,
+        trk.name as source_tracker_name,
+        (
+          SELECT r.result
+          FROM revisions r
+          WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+          ORDER BY r.scheduled_at DESC, r.completed_at DESC
+          LIMIT 1
+        ) as last_result,
         COALESCE(
           (SELECT json_agg(t.name ORDER BY t.name)
            FROM problem_topics pt
@@ -251,13 +356,15 @@ router.get('/problems', authenticateToken, async (req, res) => {
               'id', r.id,
               'date', to_char(r.scheduled_at, 'YYYY-MM-DD'),
               'result', r.result,
-              'notes', r.notes
-            ) ORDER BY r.scheduled_at DESC
+              'notes', r.notes,
+              'reason', r.schedule_reason
+            ) ORDER BY r.scheduled_at DESC, r.completed_at DESC
           )
            FROM revisions r
            WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL), '[]'::json
         ) as revision_list
       FROM problems p
+      LEFT JOIN trackers trk ON p.source_tracker_id = trk.id
       ${whereStr}
       ORDER BY ${orderBy}
     `;
@@ -313,6 +420,12 @@ router.get('/problems', authenticateToken, async (req, res) => {
     if (status) {
       results = results.filter(p => p.status === status);
     }
+    if (source && source !== 'all') {
+      results = results.filter(p => (p.source || 'manual') === source);
+    }
+    if (never_revised === 'true' || never_revised === true) {
+      results = results.filter(p => !p.revisionHistory || p.revisionHistory.length === 0);
+    }
     if (topic) {
       results = results.filter(p => p.topics.includes(topic));
     }
@@ -321,11 +434,11 @@ router.get('/problems', authenticateToken, async (req, res) => {
       results = results.filter(p => Boolean(p.improvedSolution?.reviewed) === isRev);
     }
     if (revision === 'due') {
-      results = results.filter(p => p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate <= todayStr);
+      results = results.filter(p => (p.revisionStatus !== 'retired') && p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate <= todayStr);
     } else if (revision === 'overdue') {
-      results = results.filter(p => p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate < todayStr);
+      results = results.filter(p => (p.revisionStatus !== 'retired') && p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate < todayStr);
     } else if (revision === 'upcoming') {
-      results = results.filter(p => p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate > todayStr);
+      results = results.filter(p => (p.revisionStatus !== 'retired') && p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate > todayStr);
     }
 
     // Sort
@@ -370,6 +483,14 @@ router.get('/problems/:id', authenticateToken, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT p.*,
+        trk.name as source_tracker_name,
+        (
+          SELECT r.result
+          FROM revisions r
+          WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+          ORDER BY r.scheduled_at DESC, r.completed_at DESC
+          LIMIT 1
+        ) as last_result,
         COALESCE(
           (SELECT json_agg(t.name ORDER BY t.name)
            FROM problem_topics pt
@@ -387,13 +508,33 @@ router.get('/problems/:id', authenticateToken, async (req, res) => {
               'id', r.id,
               'date', to_char(r.scheduled_at, 'YYYY-MM-DD'),
               'result', r.result,
-              'notes', r.notes
-            ) ORDER BY r.scheduled_at DESC
+              'notes', r.notes,
+              'reason', r.schedule_reason
+            ) ORDER BY r.scheduled_at DESC, r.completed_at DESC
           )
            FROM revisions r
            WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL), '[]'::json
-        ) as revision_list
+        ) as revision_list,
+        COALESCE(
+          (SELECT json_agg(
+            json_build_object(
+              'assignmentId', a.id,
+              'assignDate', to_char(a.assign_date, 'YYYY-MM-DD'),
+              'submittedAt', s.submitted_at,
+              'timeTaken', s.time_taken,
+              'trackerName', trk2.name,
+              'trackerId', trk2.id,
+              'isLate', ((s.submitted_at AT TIME ZONE COALESCE(NULLIF(trk2.timezone, ''), 'UTC'))::date > a.assign_date)
+            ) ORDER BY s.submitted_at DESC
+          )
+           FROM submissions s
+           JOIN tracker_assignments a ON s.assignment_id = a.id
+           JOIN trackers trk2 ON a.tracker_id = trk2.id
+           WHERE s.user_id = $2 AND (s.problem_id = p.id OR (p.catalog_id IS NOT NULL AND a.catalog_id = p.catalog_id))
+          ), '[]'::json
+        ) as tracker_history
       FROM problems p
+      LEFT JOIN trackers trk ON p.source_tracker_id = trk.id
       WHERE p.id = $1 AND p.user_id = $2`,
       [problemId, userId]
     );
@@ -403,7 +544,7 @@ router.get('/problems/:id', authenticateToken, async (req, res) => {
     }
 
     const r = rows[0];
-    return res.json(formatProblem(r, r.topic_list, r.mistake_list, r.revision_list));
+    return res.json(formatProblem(r, r.topic_list, r.mistake_list, r.revision_list, r.tracker_history));
   } catch (err) {
     const p = memoryProblems.get(problemId);
     if (!p || p.userId !== userId) {
@@ -456,9 +597,8 @@ router.post('/problems', authenticateToken, async (req, res) => {
   if (!VALID_STATUSES.includes(body.status)) {
     return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Invalid solving status.' });
   }
-  if (!body.solvingDate) {
-    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Solving date is required.' });
-  }
+  const userToday = await getUserToday(userId);
+  const solvingDate = body.solvingDate || userToday;
   if (body.timeTaken != null && body.timeTaken !== '') {
     const parsedTime = parseInt(body.timeTaken, 10);
     if (isNaN(parsedTime) || parsedTime < 0) {
@@ -560,10 +700,26 @@ router.post('/problems', authenticateToken, async (req, res) => {
       : (body.can_solve_independently != null
         ? Boolean(body.can_solve_independently)
         : (body.status === 'Solved Independently')));
-  const nextRevDate = assessment.nextRevisionDate || body.nextRevisionDate || body.next_revision_at || null;
+  const userIntervals = await getUserIntervals(userId);
+
   const confLevel = assessment.confidenceRating
     ? parseInt(assessment.confidenceRating, 10)
     : (body.confidenceRating || body.confidence_level || 3);
+
+  // If nextRevisionDate is not explicitly provided, compute it using the scheduler based on confidence rating
+  let nextRevDate = assessment.nextRevisionDate || body.nextRevisionDate || body.next_revision_at || null;
+  if (!nextRevDate) {
+    const scheduled = scheduleInitialProblem({
+      outcome: body.status || 'Solved Independently',
+      confidence: confLevel,
+      baseDate: solvingDate,
+      userIntervals,
+    });
+    nextRevDate = scheduled.nextRevisionDate;
+  }
+
+  const problemSource = body.source && ['manual', 'tracker', 'import'].includes(body.source) ? body.source : 'manual';
+  const sourceTrackerId = body.sourceTrackerId || body.source_tracker_id || null;
 
   try {
     const client = await pool.connect();
@@ -579,7 +735,7 @@ router.post('/problems', authenticateToken, async (req, res) => {
           reviewed_better_solution, improved_approach, improved_time_complexity,
           improved_space_complexity, improved_notes_url, key_insight,
           confidence_level, can_solve_independently, next_revision_at,
-          catalog_id
+          catalog_id, source, source_tracker_id
         ) VALUES (
           $1, $2, $3, $4, $5, $6,
           $7, $8, $9,
@@ -588,7 +744,7 @@ router.post('/problems', authenticateToken, async (req, res) => {
           $15, $16, $17,
           $18, $19, $20,
           $21, $22, $23,
-          $24
+          $24, $25, $26
         ) RETURNING *;
       `;
 
@@ -601,7 +757,7 @@ router.post('/problems', authenticateToken, async (req, res) => {
         body.difficulty,
         body.status,
         body.timeTaken ? parseInt(body.timeTaken, 10) : null,
-        body.solvingDate,
+        solvingDate,
         initial.description || null,
         initial.timeComplexity || null,
         initial.spaceComplexity || null,
@@ -617,6 +773,8 @@ router.post('/problems', authenticateToken, async (req, res) => {
         canSolveIndependently,
         nextRevDate,
         validatedCatalogId,
+        problemSource,
+        sourceTrackerId,
       ];
 
       const { rows } = await client.query(insertProblemSql, values);
@@ -1021,17 +1179,17 @@ router.delete('/problems/:id', authenticateToken, async (req, res) => {
 });
 
 // ------------------------------------------------------------------------------
-// In-memory store for user settings
+// User settings helper functions
 // ------------------------------------------------------------------------------
-const memoryUserSettings = new Map();
 
 /**
  * Helper to fetch a user's configured revision intervals
  */
-async function getUserIntervals(userId) {
+export async function getUserIntervals(userId) {
   try {
     const { rows } = await pool.query(
-      `SELECT interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5, periodic_interval
+      `SELECT interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5,
+              periodic_interval, scheduler_version, daily_revision_minutes, daily_revision_goal
        FROM user_settings WHERE user_id = $1`,
       [userId]
     );
@@ -1040,6 +1198,9 @@ async function getUserIntervals(userId) {
       return {
         intervals: [r.interval_stage_1, r.interval_stage_2, r.interval_stage_3, r.interval_stage_4, r.interval_stage_5],
         periodicInterval: r.periodic_interval,
+        schedulerVersion: r.scheduler_version || 'classic',
+        dailyRevisionMinutes: r.daily_revision_minutes ?? 30,
+        dailyRevisionGoal: r.daily_revision_goal ?? 2,
       };
     }
   } catch {}
@@ -1055,12 +1216,18 @@ async function getUserIntervals(userId) {
         mem.interval_stage_5 ?? 30,
       ],
       periodicInterval: mem.periodic_interval ?? 30,
+      schedulerVersion: mem.scheduler_version || 'classic',
+      dailyRevisionMinutes: mem.daily_revision_minutes ?? 30,
+      dailyRevisionGoal: mem.daily_revision_goal ?? 2,
     };
   }
 
   return {
     intervals: DEFAULT_INTERVALS,
     periodicInterval: DEFAULT_PERIODIC_INTERVAL,
+    schedulerVersion: 'classic',
+    dailyRevisionMinutes: 30,
+    dailyRevisionGoal: 2,
   };
 }
 
@@ -1078,6 +1245,7 @@ router.get('/settings', authenticateToken, async (req, res) => {
 
     if (rows.length > 0) {
       const r = rows[0];
+      const validTz = isValidTimezone(r.timezone) ? r.timezone : 'UTC';
       return res.json({
         intervals: [r.interval_stage_1, r.interval_stage_2, r.interval_stage_3, r.interval_stage_4, r.interval_stage_5],
         periodicInterval: r.periodic_interval,
@@ -1085,13 +1253,17 @@ router.get('/settings', authenticateToken, async (req, res) => {
         dailyRevisionGoal: r.daily_revision_goal ?? 2,
         dailyGoal: r.daily_problem_goal ?? 3,
         weeklyGoal: r.weekly_problem_goal ?? 15,
-        timezone: r.timezone || 'UTC',
+        timezone: validTz,
+        timezoneSource: r.timezone_source || 'default',
+        schedulerVersion: r.scheduler_version || 'classic',
+        dailyRevisionMinutes: r.daily_revision_minutes ?? 30,
       });
     }
   } catch {}
 
   const mem = memoryUserSettings.get(userId);
   if (mem) {
+    const validTz = isValidTimezone(mem.timezone) ? mem.timezone : 'UTC';
     return res.json({
       intervals: [mem.interval_stage_1, mem.interval_stage_2, mem.interval_stage_3, mem.interval_stage_4, mem.interval_stage_5],
       periodicInterval: mem.periodic_interval,
@@ -1099,7 +1271,10 @@ router.get('/settings', authenticateToken, async (req, res) => {
       dailyRevisionGoal: mem.daily_revision_goal ?? 2,
       dailyGoal: mem.daily_problem_goal ?? 3,
       weeklyGoal: mem.weekly_problem_goal ?? 15,
-      timezone: mem.timezone || 'UTC',
+      timezone: validTz,
+      timezoneSource: mem.timezone_source || 'default',
+      schedulerVersion: mem.scheduler_version || 'classic',
+      dailyRevisionMinutes: mem.daily_revision_minutes ?? 30,
     });
   }
 
@@ -1111,6 +1286,9 @@ router.get('/settings', authenticateToken, async (req, res) => {
     dailyGoal: 3,
     weeklyGoal: 15,
     timezone: 'UTC',
+    timezoneSource: 'default',
+    schedulerVersion: 'classic',
+    dailyRevisionMinutes: 30,
   });
 });
 
@@ -1119,7 +1297,17 @@ router.get('/settings', authenticateToken, async (req, res) => {
 // ------------------------------------------------------------------------------
 router.put('/settings', authenticateToken, async (req, res) => {
   const userId = req.user.id;
-  const { intervals, periodicInterval, dailyGoal, dailyProblemGoal, dailyRevisionGoal, weeklyGoal, timezone } = req.body;
+  const {
+    intervals,
+    periodicInterval,
+    dailyGoal,
+    dailyProblemGoal,
+    dailyRevisionGoal,
+    weeklyGoal,
+    timezone,
+    schedulerVersion,
+    dailyRevisionMinutes,
+  } = req.body;
 
   const rawProbGoal = dailyProblemGoal != null ? dailyProblemGoal : dailyGoal;
   const rawRevGoal = dailyRevisionGoal;
@@ -1132,6 +1320,14 @@ router.put('/settings', authenticateToken, async (req, res) => {
     return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Daily revision goal must be an integer between 1 and 50.' });
   }
 
+  if (schedulerVersion !== undefined && !['classic', 'adaptive'].includes(schedulerVersion)) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: "schedulerVersion must be 'classic' or 'adaptive'." });
+  }
+
+  if (dailyRevisionMinutes !== undefined && (isNaN(dailyRevisionMinutes) || parseInt(dailyRevisionMinutes, 10) < 5 || parseInt(dailyRevisionMinutes, 10) > 240)) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'dailyRevisionMinutes must be an integer between 5 and 240.' });
+  }
+
   const st1 = intervals?.[0] ? Math.max(1, parseInt(intervals[0], 10)) : 1;
   const st2 = intervals?.[1] ? Math.max(1, parseInt(intervals[1], 10)) : 3;
   const st3 = intervals?.[2] ? Math.max(1, parseInt(intervals[2], 10)) : 7;
@@ -1141,13 +1337,17 @@ router.put('/settings', authenticateToken, async (req, res) => {
   const dailyProblems = rawProbGoal != null ? Math.max(1, Math.min(50, parseInt(rawProbGoal, 10))) : 3;
   const dailyRevisions = rawRevGoal != null ? Math.max(1, Math.min(50, parseInt(rawRevGoal, 10))) : 2;
   const weekly = weeklyGoal ? Math.max(1, Math.min(200, parseInt(weeklyGoal, 10))) : 15;
-  const tz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'UTC';
+  const tz = typeof timezone === 'string' && isValidTimezone(timezone.trim()) ? timezone.trim() : 'UTC';
+  const schedVer = schedulerVersion || 'classic';
+  const revMins = dailyRevisionMinutes ? Math.max(5, Math.min(240, parseInt(dailyRevisionMinutes, 10))) : 30;
 
   try {
     await pool.query(
       `INSERT INTO user_settings (
-        user_id, interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5, periodic_interval, daily_problem_goal, daily_revision_goal, weekly_problem_goal, timezone, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
+        user_id, interval_stage_1, interval_stage_2, interval_stage_3, interval_stage_4, interval_stage_5, periodic_interval,
+        daily_problem_goal, daily_revision_goal, weekly_problem_goal, timezone, timezone_source,
+        scheduler_version, daily_revision_minutes, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'user', $12, $13, CURRENT_TIMESTAMP)
       ON CONFLICT (user_id) DO UPDATE SET
         interval_stage_1 = EXCLUDED.interval_stage_1,
         interval_stage_2 = EXCLUDED.interval_stage_2,
@@ -1159,8 +1359,11 @@ router.put('/settings', authenticateToken, async (req, res) => {
         daily_revision_goal = EXCLUDED.daily_revision_goal,
         weekly_problem_goal = EXCLUDED.weekly_problem_goal,
         timezone = EXCLUDED.timezone,
+        timezone_source = 'user',
+        scheduler_version = EXCLUDED.scheduler_version,
+        daily_revision_minutes = EXCLUDED.daily_revision_minutes,
         updated_at = CURRENT_TIMESTAMP`,
-      [userId, st1, st2, st3, st4, st5, periodic, dailyProblems, dailyRevisions, weekly, tz]
+      [userId, st1, st2, st3, st4, st5, periodic, dailyProblems, dailyRevisions, weekly, tz, schedVer, revMins]
     );
   } catch (err) {
     memoryUserSettings.set(userId, {
@@ -1174,6 +1377,9 @@ router.put('/settings', authenticateToken, async (req, res) => {
       daily_revision_goal: dailyRevisions,
       weekly_problem_goal: weekly,
       timezone: tz,
+      timezone_source: 'user',
+      scheduler_version: schedVer,
+      daily_revision_minutes: revMins,
     });
   }
 
@@ -1185,7 +1391,70 @@ router.put('/settings', authenticateToken, async (req, res) => {
     dailyGoal: dailyProblems,
     weeklyGoal: weekly,
     timezone: tz,
+    timezoneSource: 'user',
+    schedulerVersion: schedVer,
+    dailyRevisionMinutes: revMins,
   });
+});
+
+// ------------------------------------------------------------------------------
+// PUT /api/settings/timezone-detect - Automatically detect client timezone
+// ------------------------------------------------------------------------------
+router.put('/settings/timezone-detect', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const { timezone } = req.body || {};
+
+  if (!timezone || !isValidTimezone(timezone)) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Valid IANA timezone required.' });
+  }
+
+  const cleanTz = timezone.trim();
+
+  try {
+    // Check existing timezone_source
+    const { rows } = await pool.query(
+      'SELECT timezone_source FROM user_settings WHERE user_id = $1',
+      [userId]
+    );
+
+    const currentSource = rows[0]?.timezone_source || 'default';
+    if (currentSource !== 'default') {
+      // Accepted only while source is 'default'
+      return res.status(200).json({
+        message: 'Timezone already configured; automatic detection skipped.',
+        timezoneSource: currentSource,
+      });
+    }
+
+    await pool.query(
+      `INSERT INTO user_settings (user_id, timezone, timezone_source, updated_at)
+       VALUES ($1, $2, 'detected', CURRENT_TIMESTAMP)
+       ON CONFLICT (user_id) DO UPDATE SET
+         timezone = EXCLUDED.timezone,
+         timezone_source = 'detected',
+         updated_at = CURRENT_TIMESTAMP
+       WHERE user_settings.timezone_source = 'default'`,
+      [userId, cleanTz]
+    );
+
+    return res.status(200).json({
+      message: 'Timezone detected and updated successfully.',
+      timezone: cleanTz,
+      timezoneSource: 'detected',
+    });
+  } catch (err) {
+    const mem = memoryUserSettings.get(userId) || {};
+    if ((mem.timezone_source || 'default') === 'default') {
+      mem.timezone = cleanTz;
+      mem.timezone_source = 'detected';
+      memoryUserSettings.set(userId, mem);
+    }
+    return res.status(200).json({
+      message: 'Timezone detected and updated.',
+      timezone: cleanTz,
+      timezoneSource: mem.timezone_source || 'detected',
+    });
+  }
 });
 
 // ------------------------------------------------------------------------------
@@ -1194,7 +1463,7 @@ router.put('/settings', authenticateToken, async (req, res) => {
 router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
   const userId = req.user.id;
   const problemId = req.params.id;
-  const { date, result, notes } = req.body;
+  const { date, result, notes, timeTaken, recallNote } = req.body;
 
   if (!result || typeof result !== 'string') {
     return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Revision outcome is required.' });
@@ -1207,6 +1476,8 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
   if (result === 'Forgot') canonicalResult = 'Unable To Solve';
 
   const userConfig = await getUserIntervals(userId);
+  const userToday = await getUserToday(userId);
+  const attemptDate = date || userToday;
 
   try {
     const client = await pool.connect();
@@ -1215,7 +1486,7 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
 
       // Verify problem belongs to user
       const probRes = await client.query(
-        'SELECT id, confidence_level, next_revision_at FROM problems WHERE id = $1 AND user_id = $2',
+        'SELECT id, difficulty, solving_status, confidence_level, next_revision_at, ease, lapse_count, revision_status FROM problems WHERE id = $1 AND user_id = $2 FOR UPDATE',
         [problemId, userId]
       );
       if (probRes.rows.length === 0) {
@@ -1225,28 +1496,123 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
 
       const p = probRes.rows[0];
       const curStage = p.confidence_level || 1;
+      const curEase = p.ease != null ? parseFloat(p.ease) : 1.00;
+      const curLapseCount = p.lapse_count != null ? parseInt(p.lapse_count, 10) : 0;
 
-      // Calculate next revision schedule using engine
-      const schedule = calculateNextRevision({
-        outcome: canonicalResult,
-        currentStage: curStage,
-        configuredIntervals: userConfig.intervals,
-        periodicInterval: userConfig.periodicInterval,
-        baseDate: date || new Date(),
-      });
+      // Fetch recent revision history for leech & elapsed calculations
+      const histRes = await client.query(
+        `SELECT result, scheduled_at, completed_at
+         FROM revisions
+         WHERE problem_id = $1 AND completed_at IS NOT NULL
+         ORDER BY completed_at DESC, scheduled_at DESC
+         LIMIT 6`,
+        [problemId]
+      );
+      const recentOutcomes = histRes.rows.map((r) => r.result).reverse();
+
+      let scheduledInterval = userConfig.intervals[0];
+      if (curStage > 1 && curStage <= userConfig.intervals.length) {
+        scheduledInterval = userConfig.intervals[curStage - 1];
+      }
+
+      let elapsedDays = undefined;
+      if (p.next_revision_at) {
+        const nextRevStr = typeof p.next_revision_at === 'string'
+          ? p.next_revision_at.slice(0, 10)
+          : p.next_revision_at.toISOString().slice(0, 10);
+        const msDiff = new Date(`${attemptDate}T00:00:00Z`).getTime() - new Date(`${nextRevStr}T00:00:00Z`).getTime();
+        const overdueDays = Math.round(msDiff / (24 * 60 * 60 * 1000));
+        if (overdueDays > 0) {
+          elapsedDays = scheduledInterval + overdueDays;
+        }
+      }
+
+      // Fetch user's median time_taken for this difficulty
+      let medianTime = undefined;
+      const medRes = await client.query(
+        `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY time_taken_minutes) as median
+         FROM problems
+         WHERE user_id = $1 AND difficulty = $2 AND time_taken_minutes IS NOT NULL AND time_taken_minutes > 0`,
+        [userId, p.difficulty]
+      );
+      if (medRes.rows.length > 0 && medRes.rows[0].median != null) {
+        medianTime = parseFloat(medRes.rows[0].median);
+      }
+
+      // Fetch scheduled counts around attemptDate for load balancing
+      const countsRes = await client.query(
+        `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as rev_date, COUNT(*) as cnt
+         FROM problems
+         WHERE user_id = $1 AND revision_status = 'active' AND next_revision_at IS NOT NULL
+           AND next_revision_at BETWEEN $2::date - 5 AND $2::date + 35
+         GROUP BY rev_date`,
+        [userId, attemptDate]
+      );
+      const scheduledCounts = {};
+      for (const row of countsRes.rows) {
+        scheduledCounts[row.rev_date] = parseInt(row.cnt, 10);
+      }
+
+      let schedule;
+      let newEase = curEase;
+      let newLapse = curLapseCount;
+
+      if (userConfig.schedulerVersion === 'adaptive') {
+        schedule = calculateNextRevisionAdaptive({
+          outcome: canonicalResult,
+          currentStage: curStage,
+          currentEase: curEase,
+          timeTaken: timeTaken != null ? parseInt(timeTaken, 10) : undefined,
+          medianTimeTaken: medianTime,
+          scheduledInterval,
+          elapsedDays,
+          lapseCount: curLapseCount,
+          recentOutcomes,
+          configuredIntervals: userConfig.intervals,
+          periodicInterval: userConfig.periodicInterval,
+          baseDate: attemptDate,
+          dailyGoal: userConfig.dailyRevisionGoal || 2,
+          scheduledCounts,
+        });
+        newEase = schedule.ease;
+        newLapse = schedule.lapseCount;
+      } else {
+        const classicSchedule = calculateNextRevision({
+          outcome: canonicalResult,
+          currentStage: curStage,
+          configuredIntervals: userConfig.intervals,
+          periodicInterval: userConfig.periodicInterval,
+          baseDate: attemptDate,
+        });
+        schedule = {
+          ...classicSchedule,
+          reason: `Next review in ${classicSchedule.intervalDays} day${classicSchedule.intervalDays === 1 ? '' : 's'}: ${canonicalResult.toLowerCase()}, stage ${curStage} to ${classicSchedule.nextStage}`,
+        };
+      }
 
       // Insert revision entry
       const revRes = await client.query(
-        `INSERT INTO revisions (problem_id, scheduled_at, completed_at, result, notes, next_revision_at)
-         VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4, $5)
+        `INSERT INTO revisions (problem_id, scheduled_at, completed_at, result, notes, next_revision_at, schedule_reason, recall_note)
+         VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4, $5, $6, $7)
          RETURNING *`,
-        [problemId, date || new Date().toISOString().split('T')[0], canonicalResult, notes || null, schedule.nextDate]
+        [problemId, attemptDate, canonicalResult, notes || null, schedule.nextDate, schedule.reason, recallNote || null]
       );
 
-      // Update problem confidence stage & next revision date
+      // Update problem confidence stage, next revision date, ease, lapse_count,
+      // and replace solving_status only when currently 'Not Rated'
+      const newStatusOnNotRated = canonicalResult;
+      const canSolveOnNotRated = canonicalResult === 'Solved Independently';
       await client.query(
-        `UPDATE problems SET confidence_level = $1, next_revision_at = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
-        [schedule.nextStage, schedule.nextDate, problemId]
+        `UPDATE problems
+         SET confidence_level = $1,
+             next_revision_at = $2,
+             ease = $3,
+             lapse_count = $4,
+             solving_status = CASE WHEN solving_status = 'Not Rated' THEN $5 ELSE solving_status END,
+             can_solve_independently = CASE WHEN solving_status = 'Not Rated' THEN $6 ELSE can_solve_independently END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $7`,
+        [schedule.nextStage, schedule.nextDate, newEase, newLapse, newStatusOnNotRated, canSolveOnNotRated, problemId]
       );
 
       await client.query('COMMIT');
@@ -1254,9 +1620,23 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
         success: true,
         revision: {
           id: revRes.rows[0].id,
+          problemId,
+          scheduledAt: attemptDate,
           date: toDateString(revRes.rows[0].scheduled_at),
-          result: revRes.rows[0].result,
-          notes: revRes.rows[0].notes,
+          completedAt: revRes.rows[0].completed_at,
+          result: canonicalResult,
+          notes: notes || null,
+          recallNote: revRes.rows[0].recall_note || null,
+          nextRevisionDate: schedule.nextDate,
+          reason: schedule.reason,
+        },
+        problem: {
+          id: problemId,
+          stage: schedule.nextStage,
+          nextRevisionDate: schedule.nextDate,
+          ease: newEase,
+          lapseCount: newLapse,
+          reason: schedule.reason,
         },
         nextRevisionDate: schedule.nextDate,
         stage: schedule.nextStage,
@@ -1279,20 +1659,25 @@ router.post('/problems/:id/revisions', authenticateToken, async (req, res) => {
       currentStage: curStage,
       configuredIntervals: userConfig.intervals,
       periodicInterval: userConfig.periodicInterval,
-      baseDate: date || new Date(),
+      baseDate: attemptDate,
     });
 
     const revId = `rev_${Date.now()}`;
     const revObj = {
       id: revId,
       problemId,
-      date: date || new Date().toISOString().split('T')[0],
+      date: attemptDate,
       result: canonicalResult,
       notes: notes || '',
     };
     memoryRevisions.set(revId, revObj);
 
     existing.next_revision_at = schedule.nextDate;
+    if ((existing.solving_status || existing.status) === 'Not Rated') {
+      existing.solving_status = canonicalResult;
+      existing.status = canonicalResult;
+      existing.can_solve_independently = canonicalResult === 'Solved Independently';
+    }
     existing.assessment = {
       ...existing.assessment,
       confidenceRating: schedule.nextStage,
@@ -1414,53 +1799,8 @@ router.get('/analytics', authenticateToken, async (req, res) => {
 
     return res.json(analytics);
   } catch (err) {
-    // In-memory fallback
-    const memSettings = memoryUserSettings.get(userId) || {};
-    const timeZone = requestedTz || memSettings.timezone || 'UTC';
-
-    const userProblems = Array.from(memoryProblems.values())
-      .filter((p) => p.userId === userId)
-      .map((p) => {
-        const topics = Array.from(memoryProblemTopics.get(p.id) || []);
-        const mistakes = Array.from(memoryMistakes.get(p.id) || []);
-        const revs = Array.from(memoryRevisions.values()).filter((r) => r.problemId === p.id);
-        return {
-          id: p.id,
-          title: p.title,
-          platform: p.platform,
-          difficulty: p.difficulty,
-          solving_status: p.solving_status || p.status,
-          solved_at: p.solved_at || p.solvingDate,
-          reviewed_better_solution: Boolean(p.reviewed_better_solution ?? p.improvedSolution?.reviewed),
-          confidence_level: p.confidence_level ?? p.assessment?.confidenceRating,
-          can_solve_independently: Boolean(p.can_solve_independently ?? p.assessment?.canSolveAgain),
-          next_revision_at: p.next_revision_at || p.assessment?.nextRevisionDate,
-          created_at: p.created_at || p.createdAt,
-          topics,
-          mistakes,
-          revisions: revs,
-        };
-      });
-
-    const userRevisions = Array.from(memoryRevisions.values())
-      .filter((r) => {
-        const prob = memoryProblems.get(r.problemId);
-        return prob && prob.userId === userId;
-      });
-
-    const analytics = computeUserAnalytics({
-      problems: userProblems,
-      revisions: userRevisions,
-      userSettings: {
-        dailyProblemGoal: memSettings.daily_problem_goal,
-        dailyRevisionGoal: memSettings.daily_revision_goal,
-        dailyGoal: memSettings.daily_problem_goal,
-        weeklyGoal: memSettings.weekly_problem_goal,
-      },
-      timeZone,
-    });
-
-    return res.json(analytics);
+    console.error('Analytics computation error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   }
 });
 
@@ -1484,6 +1824,9 @@ router.get('/widget/summary', authenticateToken, async (req, res) => {
       }
     } catch {}
 
+    const userTz = await getUserTimezone(userId);
+    const userToday = todayInTz(userTz);
+
     // 2. Query total, solved, difficulty counts, today's solved count, revisions due
     const { rows: probRows } = await pool.query(
       `SELECT
@@ -1492,11 +1835,11 @@ router.get('/widget/summary', authenticateToken, async (req, res) => {
         COUNT(CASE WHEN difficulty = 'Easy' THEN 1 END)::int AS easy_count,
         COUNT(CASE WHEN difficulty = 'Medium' THEN 1 END)::int AS medium_count,
         COUNT(CASE WHEN difficulty = 'Hard' THEN 1 END)::int AS hard_count,
-        COUNT(CASE WHEN solved_at::date = CURRENT_DATE AND solving_status NOT IN ('Unable To Solve', 'Unsolved') THEN 1 END)::int AS today_solved,
-        COUNT(CASE WHEN next_revision_at IS NOT NULL AND next_revision_at <= CURRENT_TIMESTAMP THEN 1 END)::int AS revisions_due
+        COUNT(CASE WHEN solved_at = $2::date AND solving_status NOT IN ('Unable To Solve', 'Unsolved') THEN 1 END)::int AS today_solved,
+        COUNT(CASE WHEN next_revision_at IS NOT NULL AND next_revision_at <= $2::date THEN 1 END)::int AS revisions_due
        FROM problems
        WHERE user_id = $1`,
-      [userId]
+      [userId, userToday]
     );
 
     const stats = probRows[0] || {};
@@ -1511,35 +1854,27 @@ router.get('/widget/summary', authenticateToken, async (req, res) => {
     let currentStreak = 0;
     try {
       const { rows: solveDates } = await pool.query(
-        `SELECT DISTINCT (solved_at::date)::text AS active_date
+        `SELECT DISTINCT solved_at::text AS active_date
          FROM problems
          WHERE user_id = $1 AND solving_status NOT IN ('Unable To Solve', 'Unsolved') AND solved_at IS NOT NULL
          UNION
-         SELECT DISTINCT (r.completed_at::date)::text AS active_date
+         SELECT DISTINCT (r.completed_at AT TIME ZONE $2)::date::text AS active_date
          FROM revisions r
          JOIN problems p ON r.problem_id = p.id
          WHERE p.user_id = $1 AND r.completed_at IS NOT NULL
          ORDER BY active_date DESC`,
-        [userId]
+        [userId, userTz]
       );
 
       const activeDates = new Set(solveDates.map((r) => r.active_date));
-      const now = new Date();
-      let checkDate = new Date(now);
-      const todayStr = checkDate.toISOString().split('T')[0];
-      checkDate.setDate(checkDate.getDate() - 1);
-      const yesterdayStr = checkDate.toISOString().split('T')[0];
+      const todayStr = userToday;
+      const yesterdayStr = addDays(todayStr, -1);
 
-      let streakDate = activeDates.has(todayStr) ? new Date(now) : (activeDates.has(yesterdayStr) ? checkDate : null);
-      if (streakDate) {
-        while (true) {
-          const dStr = streakDate.toISOString().split('T')[0];
-          if (activeDates.has(dStr)) {
-            currentStreak++;
-            streakDate.setDate(streakDate.getDate() - 1);
-          } else {
-            break;
-          }
+      let checkDateStr = activeDates.has(todayStr) ? todayStr : (activeDates.has(yesterdayStr) ? yesterdayStr : null);
+      if (checkDateStr) {
+        while (activeDates.has(checkDateStr)) {
+          currentStreak++;
+          checkDateStr = addDays(checkDateStr, -1);
         }
       }
     } catch {}
@@ -1567,7 +1902,7 @@ router.get('/widget/summary', authenticateToken, async (req, res) => {
     // Memory fallback if DB is offline or table unconfigured
     const userProblems = Array.from(memoryProblems.values()).filter((p) => p.userId === userId);
     const solved = userProblems.filter(isSolvedProblem);
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = await getUserToday(userId);
     const todaySolved = solved.filter((p) => {
       const d = p.solved_at || p.solvingDate;
       return d && String(d).startsWith(todayStr);
@@ -1593,6 +1928,620 @@ router.get('/widget/summary', authenticateToken, async (req, res) => {
       },
       lastSyncedAt: new Date().toISOString(),
     });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/problems/auto-link - Auto-link unlinked problems for the current user
+// ------------------------------------------------------------------------------
+router.post('/problems/auto-link', authenticateToken, async (req, res) => {
+  try {
+    const results = await autoLinkProblemsForUser(req.user.id, pool);
+    return res.json({
+      success: true,
+      ...results,
+    });
+  } catch (err) {
+    console.error('Auto-link error:', err);
+    return res.status(500).json({ error: 'AUTO_LINK_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// PUT /api/problems/:id/link - Manually link problem to a catalog problem
+// ------------------------------------------------------------------------------
+router.put('/problems/:id/link', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const problemId = req.params.id;
+  const { catalogId } = req.body;
+
+  if (catalogId == null || !Number.isInteger(Number(catalogId)) || Number(catalogId) <= 0) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Valid catalogId is required.' });
+  }
+
+  const catId = Number(catalogId);
+
+  try {
+    // Check if catalog problem exists
+    const catRes = await pool.query('SELECT id, title FROM catalog_problems WHERE id = $1', [catId]);
+    if (catRes.rows.length === 0) {
+      return res.status(400).json({ error: 'INVALID_CATALOG_ID', message: 'Catalog problem does not exist.' });
+    }
+
+    // Check if user owns problem
+    const probRes = await pool.query('SELECT id, catalog_id FROM problems WHERE id = $1 AND user_id = $2', [problemId, userId]);
+    if (probRes.rows.length === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
+    }
+
+    // Check if user already has another problem linked to this catalog problem
+    const dupRes = await pool.query(
+      'SELECT id, title FROM problems WHERE user_id = $1 AND catalog_id = $2 AND id != $3',
+      [userId, catId, problemId]
+    );
+    if (dupRes.rows.length > 0) {
+      return res.status(409).json({
+        error: 'DUPLICATE_PROBLEM',
+        message: 'You already have another problem linked to this catalog problem.',
+        existingProblemId: dupRes.rows[0].id,
+      });
+    }
+
+    await pool.query('UPDATE problems SET catalog_id = $1 WHERE id = $2 AND user_id = $3', [catId, problemId, userId]);
+
+    return res.json({
+      success: true,
+      message: 'Problem linked successfully.',
+      problemId,
+      catalogId: catId,
+    });
+  } catch (err) {
+    console.error('Link problem error:', err);
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'DUPLICATE_PROBLEM',
+        message: 'You already have another problem linked to this catalog problem.',
+      });
+    }
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/revisions/plan - Time-budgeted daily revision plan
+// ------------------------------------------------------------------------------
+router.get('/revisions/plan', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const userToday = await getUserToday(userId);
+    const userConfig = await getUserIntervals(userId);
+    const budgetMinutes = userConfig.dailyRevisionMinutes || 30;
+
+    // Fetch user's medians per difficulty (fallback defaults 10, 20, 35)
+    const { rows: medRows } = await pool.query(
+      `SELECT difficulty, percentile_cont(0.5) WITHIN GROUP (ORDER BY time_taken_minutes) as median
+       FROM problems
+       WHERE user_id = $1 AND time_taken_minutes IS NOT NULL AND time_taken_minutes > 0
+       GROUP BY difficulty`,
+      [userId]
+    );
+
+    const medians = {
+      Easy: 10,
+      Medium: 20,
+      Hard: 35,
+    };
+    for (const r of medRows) {
+      if (r.median != null && !isNaN(parseFloat(r.median))) {
+        medians[r.difficulty] = Math.round(parseFloat(r.median));
+      }
+    }
+
+    // Fetch all active due problems for today (next_revision_at <= userToday, revision_status = 'active')
+    const { rows: dueProblems } = await pool.query(
+      `SELECT p.id, p.title, p.platform, p.difficulty, p.solving_status as status, p.confidence_level as stage,
+              to_char(p.next_revision_at, 'YYYY-MM-DD') as next_revision_at,
+              p.problem_url, p.catalog_id, p.ease, p.lapse_count,
+              trk.name as source_tracker_name,
+              (
+                SELECT json_agg(r.result ORDER BY r.completed_at DESC, r.scheduled_at DESC)
+                FROM (
+                  SELECT result, completed_at, scheduled_at
+                  FROM revisions
+                  WHERE problem_id = p.id AND completed_at IS NOT NULL
+                  ORDER BY completed_at DESC, scheduled_at DESC
+                  LIMIT 6
+                ) r
+              ) as recent_results,
+              (
+                SELECT r.schedule_reason
+                FROM revisions r
+                WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+                ORDER BY r.completed_at DESC, r.scheduled_at DESC
+                LIMIT 1
+              ) as last_reason
+       FROM problems p
+       LEFT JOIN trackers trk ON p.source_tracker_id = trk.id
+       WHERE p.user_id = $1
+         AND p.revision_status = 'active'
+         AND p.next_revision_at IS NOT NULL
+         AND p.next_revision_at <= $2::date
+       ORDER BY p.next_revision_at ASC, p.confidence_level ASC, p.id ASC`,
+      [userId, userToday]
+    );
+
+    // Score and rank each problem by:
+    // priority = 2 * days_overdue + (6 - stage) + (3 if leech else 0) + diff_weight (Easy 0, Medium 1, Hard 2)
+    const diffWeights = { Easy: 0, Medium: 1, Hard: 2 };
+    const ranked = dueProblems.map((p) => {
+      const stage = p.stage != null ? Math.max(1, parseInt(p.stage, 10)) : 1;
+      const daysOverdue = Math.max(0, Math.round(
+        (new Date(`${userToday}T00:00:00Z`).getTime() - new Date(`${p.next_revision_at}T00:00:00Z`).getTime()) /
+        (24 * 60 * 60 * 1000)
+      ));
+
+      // Leech check: 3 or more lapses in recent 6 attempts
+      const recent = Array.isArray(p.recent_results) ? p.recent_results : [];
+      const lapsesInRecent = recent.filter((o) => o === 'Reviewed The Solution' || o === 'Unable To Solve').length;
+      const isLeech = lapsesInRecent >= 3 || (p.lapse_count >= 3 && recent.length === 0);
+
+      const diffWeight = diffWeights[p.difficulty] ?? 1;
+      const priority = (2 * daysOverdue) + (6 - stage) + (isLeech ? 3 : 0) + diffWeight;
+      const estimatedMinutes = medians[p.difficulty] || 20;
+
+      return {
+        id: p.id,
+        title: p.title,
+        platform: p.platform,
+        difficulty: p.difficulty,
+        status: p.status,
+        stage,
+        nextRevisionAt: p.next_revision_at,
+        daysOverdue,
+        isLeech,
+        priority,
+        estimatedMinutes,
+        problemUrl: p.problem_url,
+        catalogId: p.catalog_id,
+        sourceTrackerName: p.source_tracker_name || null,
+        ease: p.ease != null ? parseFloat(p.ease) : 1.00,
+        lapseCount: p.lapse_count || 0,
+        lastReason: p.last_reason || null,
+      };
+    });
+
+    // Sort descending by priority (higher priority first)
+    ranked.sort((a, b) => b.priority - a.priority || a.daysOverdue - b.daysOverdue || a.stage - b.stage);
+
+    // Fit into daily_revision_minutes budget
+    const planned = [];
+    const later = [];
+    let currentMinutes = 0;
+
+    for (const item of ranked) {
+      if (currentMinutes + item.estimatedMinutes <= budgetMinutes || planned.length === 0) {
+        planned.push(item);
+        currentMinutes += item.estimatedMinutes;
+      } else {
+        later.push(item);
+      }
+    }
+
+    return res.json({
+      today: userToday,
+      budgetMinutes,
+      totalMinutes: currentMinutes,
+      plannedCount: planned.length,
+      laterCount: later.length,
+      totalDue: ranked.length,
+      planned,
+      later,
+    });
+  } catch (err) {
+    console.error('Error computing revision plan:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/problems/:id/retire - Retire a mastered/archived problem
+// ------------------------------------------------------------------------------
+router.post('/problems/:id/retire', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const problemId = req.params.id;
+
+  try {
+    const { rowCount } = await pool.query(
+      `UPDATE problems SET revision_status = 'retired', updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND user_id = $2`,
+      [problemId, userId]
+    );
+
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
+    }
+
+    return res.json({ success: true, message: 'Problem retired from revision schedule.' });
+  } catch (err) {
+    console.error('Retire problem error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/problems/:id/unretire - Unretire a problem to resume revisions
+// ------------------------------------------------------------------------------
+router.post('/problems/:id/unretire', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const problemId = req.params.id;
+
+  try {
+    const { rowCount } = await pool.query(
+      `UPDATE problems SET revision_status = 'active', updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1 AND user_id = $2`,
+      [problemId, userId]
+    );
+
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found.' });
+    }
+
+    return res.json({ success: true, message: 'Problem restored to active revision schedule.' });
+  } catch (err) {
+    console.error('Unretire problem error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/problems/:id/snooze - Snooze a problem's revision by preset option
+// ------------------------------------------------------------------------------
+router.post('/problems/:id/snooze', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const problemId = req.params.id;
+  const { option } = req.body; // 'tomorrow' | '3_days' | 'next_week'
+
+  const daysMap = {
+    tomorrow: 1,
+    '3_days': 3,
+    next_week: 7,
+  };
+
+  const daysToAdd = daysMap[option];
+  if (!daysToAdd) {
+    return res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: 'Invalid snooze option. Must be tomorrow, 3_days, or next_week.',
+    });
+  }
+
+  try {
+    const userToday = await getUserToday(userId);
+    const nextRevisionDate = addDays(userToday, daysToAdd);
+
+    const { rowCount } = await pool.query(
+      `UPDATE problems
+       SET next_revision_at = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2 AND user_id = $3`,
+      [nextRevisionDate, problemId, userId]
+    );
+
+    if (rowCount === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Problem not found or unauthorized.' });
+    }
+
+    return res.json({
+      success: true,
+      nextRevisionDate,
+      message: `Problem snoozed until ${nextRevisionDate}.`,
+    });
+  } catch (err) {
+    console.error('Snooze problem error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// POST /api/revisions/rebalance - Preview or apply rebalancing overdue problems
+// ------------------------------------------------------------------------------
+router.post('/revisions/rebalance', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+  const { apply } = req.body || {}; // boolean: false = preview only, true = apply changes
+
+  try {
+    const userToday = await getUserToday(userId);
+    const userConfig = await getUserIntervals(userId);
+    const dailyGoal = userConfig.dailyRevisionGoal || 3;
+
+    // 1. Fetch overdue problems for user
+    const { rows: overdueProblems } = await pool.query(
+      `SELECT id, title, difficulty, confidence_level as stage,
+              to_char(next_revision_at, 'YYYY-MM-DD') as next_revision_at,
+              ease, lapse_count
+       FROM problems
+       WHERE user_id = $1
+         AND revision_status = 'active'
+         AND next_revision_at IS NOT NULL
+         AND next_revision_at < $2::date
+       ORDER BY next_revision_at ASC, confidence_level ASC, id ASC`,
+      [userId, userToday]
+    );
+
+    if (overdueProblems.length === 0) {
+      return res.json({
+        totalOverdue: 0,
+        schedule: [],
+        applied: Boolean(apply),
+        message: 'No overdue problems to rebalance.',
+      });
+    }
+
+    // 2. Fetch existing scheduled loads for the upcoming 60 days
+    const { rows: loadRows } = await pool.query(
+      `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as rev_date, COUNT(*)::int as cnt
+       FROM problems
+       WHERE user_id = $1
+         AND revision_status = 'active'
+         AND next_revision_at IS NOT NULL
+         AND next_revision_at >= $2::date
+       GROUP BY rev_date`,
+      [userId, userToday]
+    );
+
+    const dayLoad = {};
+    for (const r of loadRows) {
+      dayLoad[r.rev_date] = r.cnt;
+    }
+
+    // 3. Greedily spread overdue items starting from tomorrow (addDays(userToday, 1))
+    // ensuring no day exceeds dailyGoal unless all subsequent slots are also filled
+    const assignments = [];
+    let currentDayOffset = 1;
+
+    for (const prob of overdueProblems) {
+      // Find the first day starting from currentDayOffset with count < dailyGoal
+      let targetDate = addDays(userToday, currentDayOffset);
+      while ((dayLoad[targetDate] || 0) >= dailyGoal) {
+        currentDayOffset++;
+        targetDate = addDays(userToday, currentDayOffset);
+      }
+
+      // Assign problem to targetDate
+      dayLoad[targetDate] = (dayLoad[targetDate] || 0) + 1;
+      assignments.push({
+        problemId: prob.id,
+        title: prob.title,
+        difficulty: prob.difficulty,
+        previousDate: prob.next_revision_at,
+        newDate: targetDate,
+      });
+    }
+
+    // 4. If apply === true, execute updates in a single transaction
+    if (apply) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        for (const item of assignments) {
+          await client.query(
+            `UPDATE problems
+             SET next_revision_at = $1, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2 AND user_id = $3`,
+            [item.newDate, item.problemId, userId]
+          );
+        }
+        await client.query('COMMIT');
+      } catch (dbErr) {
+        await client.query('ROLLBACK');
+        throw dbErr;
+      } finally {
+        client.release();
+      }
+    }
+
+    // Group assignments by date for clean client preview
+    const groupedByDate = {};
+    for (const a of assignments) {
+      if (!groupedByDate[a.newDate]) {
+        groupedByDate[a.newDate] = [];
+      }
+      groupedByDate[a.newDate].push(a);
+    }
+
+    const schedule = Object.keys(groupedByDate).sort().map((date) => ({
+      date,
+      count: groupedByDate[date].length,
+      problems: groupedByDate[date],
+    }));
+
+    return res.json({
+      totalOverdue: overdueProblems.length,
+      dailyGoal,
+      applied: Boolean(apply),
+      schedule,
+      assignments,
+      message: apply
+        ? `Successfully rebalanced ${overdueProblems.length} overdue problem(s) across future days.`
+        : `Previewed rebalancing ${overdueProblems.length} overdue problem(s).`,
+    });
+  } catch (err) {
+    console.error('Rebalance revisions error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/revisions/insights - Weak topics (last 60 days) and revision streak
+// ------------------------------------------------------------------------------
+router.get('/revisions/insights', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const userToday = await getUserToday(userId);
+    const userTz = await getUserTimezone(userId);
+
+    // 1. Weak topics by catalog tag over the last 60 days
+    // Criteria: share of reviews ending in hint, solution, or unable, with 5 or more total attempts
+    const sixtyDaysAgo = addDays(userToday, -60);
+
+    const { rows: topicRows } = await pool.query(
+      `SELECT t.name as topic_name,
+              COUNT(r.id)::int as total_attempts,
+              COUNT(CASE WHEN r.result IN ('Solved With Hint', 'Reviewed The Solution', 'Unable To Solve') THEN 1 END)::int as weak_attempts
+       FROM revisions r
+       JOIN problems p ON r.problem_id = p.id
+       JOIN problem_topics pt ON pt.problem_id = p.id
+       JOIN topics t ON pt.topic_id = t.id
+       WHERE p.user_id = $1
+         AND r.completed_at IS NOT NULL
+         AND to_char(r.completed_at, 'YYYY-MM-DD') >= $2
+       GROUP BY t.name
+       HAVING COUNT(r.id) >= 5
+       ORDER BY (COUNT(CASE WHEN r.result IN ('Solved With Hint', 'Reviewed The Solution', 'Unable To Solve') THEN 1 END)::float / COUNT(r.id)::float) DESC,
+                COUNT(r.id) DESC`,
+      [userId, sixtyDaysAgo]
+    );
+
+    const weakTopics = topicRows.map((tr) => {
+      const weakRate = tr.total_attempts > 0
+        ? Math.round((tr.weak_attempts / tr.total_attempts) * 100)
+        : 0;
+      return {
+        topic: tr.topic_name,
+        totalAttempts: tr.total_attempts,
+        weakAttempts: tr.weak_attempts,
+        weakRate,
+      };
+    });
+
+    // 2. Revision streak calculation
+    // Days with at least 1 completed revision in user timezone
+    const { rows: revRows } = await pool.query(
+      `SELECT to_char(r.completed_at, 'YYYY-MM-DD') as comp_date
+       FROM revisions r
+       JOIN problems p ON r.problem_id = p.id
+       WHERE p.user_id = $1 AND r.completed_at IS NOT NULL
+       ORDER BY r.completed_at DESC`,
+      [userId]
+    );
+
+    const activeRevDates = new Set();
+    for (const r of revRows) {
+      if (r.comp_date) {
+        activeRevDates.add(r.comp_date);
+      }
+    }
+
+    const yesterdayStr = addDays(userToday, -1);
+    let checkDate = userToday;
+
+    if (!activeRevDates.has(userToday)) {
+      if (activeRevDates.has(yesterdayStr)) {
+        checkDate = yesterdayStr;
+      } else {
+        checkDate = null;
+      }
+    }
+
+    let revisionStreak = 0;
+    while (checkDate && activeRevDates.has(checkDate)) {
+      revisionStreak++;
+      checkDate = addDays(checkDate, -1);
+    }
+
+    // 3. Next upcoming review date (for "Nothing due, next review in X days" state)
+    const { rows: nextUpRows } = await pool.query(
+      `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as next_date
+       FROM problems
+       WHERE user_id = $1
+         AND revision_status = 'active'
+         AND next_revision_at IS NOT NULL
+         AND next_revision_at > $2::date
+       ORDER BY next_revision_at ASC
+       LIMIT 1`,
+      [userId, userToday]
+    );
+
+    let nextReviewDate = null;
+    let daysUntilNextReview = null;
+    if (nextUpRows.length > 0) {
+      nextReviewDate = nextUpRows[0].next_date;
+      const msDiff = new Date(`${nextReviewDate}T00:00:00Z`).getTime() - new Date(`${userToday}T00:00:00Z`).getTime();
+      daysUntilNextReview = Math.round(msDiff / (24 * 60 * 60 * 1000));
+    }
+
+    return res.json({
+      today: userToday,
+      timezone: userTz,
+      weakTopics,
+      revisionStreak,
+      nextReviewDate,
+      daysUntilNextReview,
+    });
+  } catch (err) {
+    console.error('Revision insights error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/revisions/forecast - 14-day upcoming review forecast chart
+// ------------------------------------------------------------------------------
+router.get('/revisions/forecast', authenticateToken, async (req, res) => {
+  const userId = req.user.id;
+
+  try {
+    const userToday = await getUserToday(userId);
+    const forecastDays = 14;
+    const endDate = addDays(userToday, forecastDays);
+
+    const { rows } = await pool.query(
+      `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as rev_date,
+              difficulty,
+              COUNT(*)::int as count
+       FROM problems
+       WHERE user_id = $1
+         AND revision_status = 'active'
+         AND next_revision_at IS NOT NULL
+         AND next_revision_at BETWEEN $2::date AND $3::date
+       GROUP BY rev_date, difficulty
+       ORDER BY rev_date ASC`,
+      [userId, userToday, endDate]
+    );
+
+    const countMap = {};
+    for (const r of rows) {
+      if (!countMap[r.rev_date]) {
+        countMap[r.rev_date] = { Easy: 0, Medium: 0, Hard: 0, total: 0 };
+      }
+      countMap[r.rev_date][r.difficulty] = (countMap[r.rev_date][r.difficulty] || 0) + r.count;
+      countMap[r.rev_date].total += r.count;
+    }
+
+    const forecast = [];
+    for (let i = 0; i <= forecastDays; i++) {
+      const curDate = addDays(userToday, i);
+      const data = countMap[curDate] || { Easy: 0, Medium: 0, Hard: 0, total: 0 };
+      forecast.push({
+        date: curDate,
+        dayOffset: i,
+        isToday: i === 0,
+        easy: data.Easy || 0,
+        medium: data.Medium || 0,
+        hard: data.Hard || 0,
+        total: data.total || 0,
+      });
+    }
+
+    return res.json({
+      today: userToday,
+      forecastDays,
+      forecast,
+    });
+  } catch (err) {
+    console.error('Revision forecast error:', err);
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   }
 });
 

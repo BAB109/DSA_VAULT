@@ -60,6 +60,7 @@ export const adminService = {
 
   // Tracker membership & invites (Admin token authenticated)
   getMembers: (id) => adminApi(`/admin/trackers/${id}/members`),
+  getSubmissions: (id) => adminApi(`/admin/trackers/${id}/submissions`),
   getJoinRequests: (id) => adminApi(`/admin/trackers/${id}/requests`),
   decideJoinRequest: (id, reqId, decision) =>
     adminApi(`/admin/trackers/${id}/requests/${reqId}/decision`, {

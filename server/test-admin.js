@@ -52,6 +52,7 @@ async function req(path, options = {}, token = null) {
 async function runAdminTests() {
   console.log('🛡️ Starting Admin Control Center Test Suite...\n');
   const timestamp = Date.now();
+  const todayDateStr = new Date().toISOString().slice(0, 10);
   const createdUserIds = [];
   const createdTrackerIds = [];
 
@@ -230,7 +231,7 @@ async function runAdminTests() {
         name: `Bad Tz ${timestamp}`,
         timezone: 'Invalid/NonExistent_Zone',
         per_day: 1,
-        start_date: '2026-11-25',
+        start_date: todayDateStr,
       }),
     }, adminToken);
     assert.strictEqual(resBadTz.status, 400, 'Invalid timezone must return 400');
@@ -242,7 +243,7 @@ async function runAdminTests() {
         name: `Zero Per Day ${timestamp}`,
         timezone: 'UTC',
         per_day: 0,
-        start_date: '2026-11-25',
+        start_date: todayDateStr,
       }),
     }, adminToken);
     assert.strictEqual(resZeroPerDay.status, 400, 'per_day = 0 must return 400');
@@ -254,7 +255,7 @@ async function runAdminTests() {
         name: `Eleven Per Day ${timestamp}`,
         timezone: 'UTC',
         per_day: 11,
-        start_date: '2026-11-25',
+        start_date: todayDateStr,
       }),
     }, adminToken);
     assert.strictEqual(resHighPerDay.status, 400, 'per_day = 11 must return 400');
@@ -266,7 +267,7 @@ async function runAdminTests() {
         name: `Admin Tracker No CSV ${timestamp}`,
         timezone: 'UTC',
         per_day: 2,
-        start_date: '2026-11-25',
+        start_date: todayDateStr,
       }),
     }, adminToken);
     assert.strictEqual(resNoCsv.status, 201, `Failed to create tracker without CSV: ${JSON.stringify(resNoCsv.data)}`);
@@ -281,7 +282,7 @@ async function runAdminTests() {
         name: `Admin Tracker With CSV ${timestamp}`,
         timezone: 'UTC',
         per_day: 1,
-        start_date: '2026-11-25',
+        start_date: todayDateStr,
         initialCsv: csvContent,
       }),
     }, adminToken);
@@ -527,7 +528,7 @@ async function runAdminTests() {
         difficulty: 'Easy',
         problemUrl: 'https://leetcode.com/problems/two-sum',
         status: 'Solved Independently',
-        solvingDate: '2026-11-25',
+        solvingDate: todayDateStr,
       }),
     }, memberToken);
     assert.strictEqual(memberProblemRes.status, 201);

@@ -14,6 +14,7 @@ import Library from './pages/Library';
 import ProblemDetail from './pages/ProblemDetail';
 import EditProblem from './pages/EditProblem';
 import RevisionCenter from './pages/RevisionCenter';
+import RevisionSession from './pages/RevisionSession';
 import Analytics from './pages/Analytics';
 import Settings from './pages/Settings';
 import Trackers from './pages/Trackers';
@@ -124,6 +125,10 @@ export default function App() {
           <Route
             path="/revision"
             element={<RequireAuth><Layout><RevisionCenter /></Layout></RequireAuth>}
+          />
+          <Route
+            path="/revision/session"
+            element={<RequireAuth><Layout><RevisionSession /></Layout></RequireAuth>}
           />
           <Route
             path="/analytics"

@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   Clock, CheckCircle2, Circle, AlertCircle, AlertTriangle,
-  ExternalLink, Send, ArrowLeft, Flame, LogOut,
-  Shield, FileSpreadsheet, Sparkles, BookOpen, Users
+  ExternalLink, ArrowLeft, Flame, LogOut,
+  Shield, FileSpreadsheet, Sparkles, BookOpen, Users, X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { trackerService } from '../services/trackerService';
@@ -12,7 +12,7 @@ import { Card } from '../components/Card';
 import { ConfirmModal } from '../components/Modal';
 import { DifficultyBadge } from '../components/Badges';
 import { LoadingState } from '../components/States';
-import SubmitModal from '../components/trackers/SubmitModal';
+import { InlineSubmitBar } from '../components/trackers/InlineSubmitBar';
 import { TrackerMembers } from '../components/trackers/TrackerMembers';
 
 function formatOverdue(assignDateStr, todayStr) {
@@ -60,10 +60,17 @@ export default function TrackerDetail() {
   const [roomData, setRoomData] = useState(null);
   const [membersData, setMembersData] = useState([]);
 
-  // Modals
-  const [submitAssignment, setSubmitAssignment] = useState(null);
+  // Modals & Toasts
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  const showToast = useCallback((message) => {
+    setToast(message);
+    setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev));
+    }, 6000);
+  }, []);
 
   // ── Data Fetching ──────────────────────────────────────────────────────────
   const fetchTrackerData = useCallback(async () => {
@@ -300,6 +307,28 @@ export default function TrackerDetail() {
         </div>
       </div>
 
+      {/* ── Success Toast ── */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs sm:text-sm text-emerald-800 shadow-xs"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
+            <span className="font-medium">{toast}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Dismiss notification"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-emerald-700 hover:text-emerald-900 rounded-lg"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* ── Navigation Tabs ── */}
       <div className="flex items-center border-b border-gray-200 gap-1 overflow-x-auto">
         <button
@@ -385,7 +414,6 @@ export default function TrackerDetail() {
                 <div className="grid grid-cols-1 gap-4">
                   {todayData.assignments?.map((assignment) => {
                     const lcUrl = `https://leetcode.com/problems/${assignment.slug}/`;
-                    const hasMySubmission = Boolean(assignment.submission);
 
                     return (
                       <Card key={assignment.assignmentId} className="p-5 hover:border-indigo-100 transition">
@@ -407,6 +435,15 @@ export default function TrackerDetail() {
                                 </a>
                               </h3>
                               <DifficultyBadge difficulty={assignment.difficulty} />
+                              {assignment.myLibrary ? (
+                                <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                                  In your library · Next review {assignment.myLibrary.nextRevisionAt || 'scheduled'}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-medium text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-full">
+                                  Not in your library yet
+                                </span>
+                              )}
                             </div>
 
                             {/* Member completion status chips (done / not yet chip per member) */}
@@ -419,7 +456,7 @@ export default function TrackerDetail() {
                                   {assignment.membersStatus.map((m) => (
                                     <div
                                       key={m.userId}
-                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
                                         m.done
                                           ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                           : 'bg-gray-50 text-gray-500 border-gray-200'
@@ -432,7 +469,20 @@ export default function TrackerDetail() {
                                       )}
                                       <span>{m.username}</span>
                                       {m.done ? (
-                                        <span className="text-[10px] text-emerald-600/80 font-normal">done</span>
+                                        m.solutionUrl ? (
+                                          <a
+                                            href={m.solutionUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-indigo-700 hover:text-indigo-900 underline ml-0.5"
+                                            title={`View ${m.username}'s solution link`}
+                                          >
+                                            <span>solution</span>
+                                            <ExternalLink size={10} />
+                                          </a>
+                                        ) : (
+                                          <span className="text-[10px] text-emerald-600/80 font-normal">done</span>
+                                        )
                                       ) : (
                                         <span className="text-[10px] text-gray-400 font-normal">not yet</span>
                                       )}
@@ -443,21 +493,17 @@ export default function TrackerDetail() {
                             )}
                           </div>
 
-                          <div className="flex items-center gap-3 self-end lg:self-center">
-                            {hasMySubmission ? (
-                              <div className="flex items-center gap-2 text-xs font-medium text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-                                <CheckCircle2 size={15} />
-                                <span>Solved</span>
-                              </div>
-                            ) : (
-                              <button
-                                onClick={() => setSubmitAssignment(assignment)}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl shadow-xs hover:shadow transition"
-                              >
-                                <Send size={13} />
-                                <span>Submit</span>
-                              </button>
-                            )}
+                          <div className="flex items-center gap-3 w-full lg:w-auto lg:self-center">
+                            <InlineSubmitBar
+                              trackerId={trackerId}
+                              assignment={assignment}
+                              onSuccess={(res) => {
+                                if (!res?.refreshOnly && res?.message) {
+                                  showToast(res.message);
+                                }
+                                fetchTrackerData();
+                              }}
+                            />
                           </div>
                         </div>
                       </Card>
@@ -490,9 +536,9 @@ export default function TrackerDetail() {
                 const overdueDuration = formatOverdue(item.assignDate, todayData.today);
 
                 return (
-                  <Card key={item.assignmentId} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <Card key={item.assignmentId} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-mono font-bold text-gray-400">
                           #{item.lcNumber}
                         </span>
@@ -506,6 +552,15 @@ export default function TrackerDetail() {
                           <ExternalLink size={12} className="text-gray-400" />
                         </a>
                         <DifficultyBadge difficulty={item.difficulty} />
+                        {item.myLibrary ? (
+                          <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                            In your library · Next review {item.myLibrary.nextRevisionAt || 'scheduled'}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-full">
+                            Not in your library yet
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-1.5">
                         <span className="text-xs text-gray-500">
@@ -517,13 +572,18 @@ export default function TrackerDetail() {
                       </div>
                     </div>
 
-                    <button
-                      onClick={() => setSubmitAssignment(item)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg transition self-end sm:self-center"
-                    >
-                      <Send size={12} />
-                      <span>Submit</span>
-                    </button>
+                    <div className="w-full lg:w-auto">
+                      <InlineSubmitBar
+                        trackerId={trackerId}
+                        assignment={item}
+                        onSuccess={(res) => {
+                          if (!res?.refreshOnly && res?.message) {
+                            showToast(res.message);
+                          }
+                          fetchTrackerData();
+                        }}
+                      />
+                    </div>
                   </Card>
                 );
               })}
@@ -539,19 +599,6 @@ export default function TrackerDetail() {
           service={trackerService}
           isAdmin={false}
           currentUserId={session?.userId}
-        />
-      )}
-
-      {/* ── Submit Modal ── */}
-      {submitAssignment && (
-        <SubmitModal
-          isOpen={Boolean(submitAssignment)}
-          onClose={() => setSubmitAssignment(null)}
-          assignment={submitAssignment}
-          trackerId={trackerId}
-          onSuccess={() => {
-            fetchTrackerData();
-          }}
         />
       )}
 

@@ -506,6 +506,50 @@ router.get('/trackers/:id/members', async (req, res) => {
   return res.status(200).json(members);
 });
 
+// ── GET /api/admin/trackers/:id/submissions ──────────────────────────────────
+router.get('/trackers/:id/submissions', async (req, res) => {
+  const { id: trackerId } = req.params;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  const { rows: tCheck } = await pool.query('SELECT id FROM trackers WHERE id = $1', [trackerId]);
+  if (tCheck.length === 0) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT s.id, s.assignment_id, s.user_id, u.username, s.submitted_at, s.solution_url,
+              a.assign_date::text AS assign_date, a.catalog_id, c.lc_number, c.title
+       FROM submissions s
+       JOIN tracker_assignments a ON a.id = s.assignment_id
+       JOIN catalog_problems c ON c.id = a.catalog_id
+       JOIN users u ON u.id = s.user_id
+       WHERE a.tracker_id = $1
+       ORDER BY a.assign_date DESC, s.submitted_at DESC`,
+      [trackerId]
+    );
+
+    return res.status(200).json(
+      rows.map((r) => ({
+        id: r.id,
+        assignmentId: r.assignment_id,
+        assignDate: r.assign_date,
+        catalogId: r.catalog_id,
+        lcNumber: r.lc_number,
+        title: r.title,
+        userId: r.user_id,
+        username: r.username,
+        submittedAt: r.submitted_at,
+        solutionUrl: r.solution_url,
+      }))
+    );
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
 // ── POST /api/admin/trackers/:id/members/:userId/remove ───────────────────────
 router.post('/trackers/:id/members/:userId/remove', async (req, res) => {
   const { id: trackerId, userId: targetUserId } = req.params;

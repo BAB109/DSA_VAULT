@@ -15,6 +15,8 @@ export function SubmitModal({ isOpen, onClose, assignment, trackerId, onSuccess 
   const [solutionUrl, setSolutionUrl] = useState('');
   const [timeTaken, setTimeTaken] = useState('');
   const [notes, setNotes] = useState('');
+  const [outcome, setOutcome] = useState('Solved Independently');
+  const [confidence, setConfidence] = useState(3);
   const [error, setError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -41,11 +43,15 @@ export function SubmitModal({ isOpen, onClose, assignment, trackerId, onSuccess 
         solutionUrl: trimmedUrl,
         timeTaken: timeTaken ? parseInt(timeTaken, 10) : undefined,
         notes: notes.trim() || undefined,
+        outcome,
+        confidence,
       });
 
       setSolutionUrl('');
       setTimeTaken('');
       setNotes('');
+      setOutcome('Solved Independently');
+      setConfidence(3);
       onSuccess?.();
       onClose();
     } catch (err) {
@@ -97,6 +103,43 @@ export function SubmitModal({ isOpen, onClose, assignment, trackerId, onSuccess 
           <p className="text-xs text-gray-400 mt-1">
             Must begin with http:// or https:// (LeetCode submission or GitHub link)
           </p>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
+            Solving Outcome
+          </label>
+          <select
+            value={outcome}
+            onChange={(e) => setOutcome(e.target.value)}
+            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition bg-white"
+          >
+            <option value="Solved Independently">Solved Independently</option>
+            <option value="Solved With Hint">Solved With Hint</option>
+            <option value="Reviewed The Solution">Reviewed The Solution</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1">
+            Confidence Rating (1-5)
+          </label>
+          <div className="flex items-center gap-2">
+            {[1, 2, 3, 4, 5].map((lvl) => (
+              <button
+                type="button"
+                key={lvl}
+                onClick={() => setConfidence(lvl)}
+                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  confidence === lvl
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
+                }`}
+              >
+                {lvl} {lvl === 1 ? '(Low)' : lvl === 5 ? '(Mastered)' : ''}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div>

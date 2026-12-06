@@ -4,6 +4,8 @@
 // Adheres strictly to timezone boundaries, user isolation, and zero-division guards.
 // ==============================================================================
 
+import { addDays } from '../utils/dates.js';
+
 /**
  * Format date in specified IANA timezone as YYYY-MM-DD
  */
@@ -52,9 +54,18 @@ export function normalizeRevisionOutcome(result) {
 }
 
 /**
+ * Check if a problem has a known rating/status (excludes 'Not Rated')
+ */
+export function isRatedProblem(p) {
+  const status = p.solving_status || p.status;
+  return Boolean(status && status !== 'Not Rated');
+}
+
+/**
  * Check if a problem is considered solved independently
  */
 export function isIndependentlySolved(p) {
+  if (!isRatedProblem(p)) return false;
   if (p.can_solve_independently === false || p.assessment?.canSolveAgain === false) return false;
   if (p.can_solve_independently === true || p.assessment?.canSolveAgain === true) return true;
   const status = p.solving_status || p.status;
@@ -77,7 +88,7 @@ export function isSolvedProblem(p) {
  *  2. Completed at least 1 revision attempt.
  * Evaluated strictly in the user's configured timezone.
  */
-export function calculateStreak(problems = [], revisions = [], timeZone = 'UTC') {
+export function calculateStreak(problems = [], revisions = [], timeZone = 'UTC', baseDate = new Date()) {
   const activeDates = new Set();
 
   // Add problem solve dates
@@ -98,25 +109,21 @@ export function calculateStreak(problems = [], revisions = [], timeZone = 'UTC')
   for (const r of revisions) {
     const comp = r.completed_at || r.completedAt || r.date;
     if (comp) {
-      const dateStr = formatInTz(comp, timeZone);
+      const dateStr = typeof comp === 'string' && comp.length === 10
+        ? comp
+        : formatInTz(comp, timeZone);
       activeDates.add(dateStr);
     }
   }
 
-  const now = new Date();
-  const todayStr = formatInTz(now, timeZone);
+  const todayStr = formatInTz(baseDate, timeZone);
+  const yesterdayStr = addDays(todayStr, -1);
 
-  // Check yesterday
-  const yesterdayDate = new Date(now.getTime() - 86400000);
-  const yesterdayStr = formatInTz(yesterdayDate, timeZone);
-
-  let checkDate = now;
   let checkStr = todayStr;
 
   if (!activeDates.has(todayStr)) {
     // If not active today yet, check if active yesterday to keep streak alive
     if (activeDates.has(yesterdayStr)) {
-      checkDate = yesterdayDate;
       checkStr = yesterdayStr;
     } else {
       return 0; // Streak broken
@@ -124,11 +131,10 @@ export function calculateStreak(problems = [], revisions = [], timeZone = 'UTC')
   }
 
   let streak = 0;
-  // Traverse backward calendar days
+  // Traverse backward calendar days using pure string arithmetic
   while (activeDates.has(checkStr)) {
     streak++;
-    checkDate = new Date(checkDate.getTime() - 86400000);
-    checkStr = formatInTz(checkDate, timeZone);
+    checkStr = addDays(checkStr, -1);
   }
 
   return streak;
@@ -391,10 +397,27 @@ export function computeUserAnalytics({
 
   const problemsDueForRevision = overdueCount + dueTodayCount;
 
-  // Rates
-  const independentlySolvedCount = problems.filter(isIndependentlySolved).length;
-  const independentSolvingRate = totalProblems > 0
-    ? Math.round((independentlySolvedCount / totalProblems) * 100)
+  // Rates (exclude 'Not Rated' problems from independent-solve and hint rates)
+  const ratedProblems = problems.filter(isRatedProblem);
+  const totalRatedProblems = ratedProblems.length;
+  const notRatedCount = totalProblems - totalRatedProblems;
+
+  const independentlySolvedCount = ratedProblems.filter(isIndependentlySolved).length;
+  const independentSolvingRate = totalRatedProblems > 0
+    ? Math.round((independentlySolvedCount / totalRatedProblems) * 100)
+    : 0;
+
+  const solvedWithHintCount = ratedProblems.filter((p) => (
+    p.solving_status === 'Solved With Hint' ||
+    p.status === 'Solved With Hint' ||
+    p.solving_status === 'Solved with Hints' ||
+    p.status === 'Solved with Hints'
+  )).length;
+  const solvedWithHelpCount = ratedProblems.filter((p) => (
+    p.solving_status === 'Solved With Help' || p.status === 'Solved With Help'
+  )).length;
+  const hintRate = totalRatedProblems > 0
+    ? Math.round((solvedWithHintCount / totalRatedProblems) * 100)
     : 0;
 
   const reviewedBetterSolutionCount = problems.filter((p) =>
@@ -404,15 +427,18 @@ export function computeUserAnalytics({
     ? Math.round((reviewedBetterSolutionCount / totalProblems) * 100)
     : 0;
 
-  // Independent Solving Performance breakdown (attempted, solved with hint/help, independent)
+  // Independent Solving Performance breakdown (excludes 'Not Rated' from denominators)
   const solvingPerformance = {
-    totalAttempted: problems.filter((p) => !isSolvedProblem(p)).length,
-    totalSolvedWithHelp: problems.filter((p) => (p.solving_status === 'Solved With Help' || p.status === 'Solved With Help')).length,
-    totalSolvedWithHint: problems.filter((p) => (p.solving_status === 'Solved With Hint' || p.status === 'Solved With Hint')).length,
+    totalRated: totalRatedProblems,
+    notRatedCount,
+    totalAttempted: ratedProblems.filter((p) => !isSolvedProblem(p)).length,
+    totalSolvedWithHelp: solvedWithHelpCount,
+    totalSolvedWithHint: solvedWithHintCount,
     totalSolvedIndependently: independentlySolvedCount,
     overallRate: independentSolvingRate,
+    hintRate,
     byDifficulty: ['Easy', 'Medium', 'Hard'].map((diff) => {
-      const diffProbs = problems.filter((p) => p.difficulty === diff);
+      const diffProbs = ratedProblems.filter((p) => p.difficulty === diff);
       const diffTotal = diffProbs.length;
       const diffInd = diffProbs.filter(isIndependentlySolved).length;
       return {
@@ -456,6 +482,7 @@ export function computeUserAnalytics({
 
   problems.forEach((p) => {
     const pTopics = p.topics || (Array.isArray(p.topic_list) ? p.topic_list : []);
+    const isRated = isRatedProblem(p);
     const isInd = isIndependentlySolved(p);
     const nextRev = p.next_revision_at ? (typeof p.next_revision_at === 'string' ? p.next_revision_at.split('T')[0] : p.next_revision_at.toISOString().split('T')[0]) : p.assessment?.nextRevisionDate;
     const isDue = Boolean(nextRev && nextRev <= todayStr);
@@ -469,6 +496,7 @@ export function computeUserAnalytics({
         topicStatsMap.set(t, {
           topic: t,
           totalProblems: 0,
+          ratedProblems: 0,
           solvedIndependently: 0,
           revisedSuccessfully: 0,
           dueForRevision: 0,
@@ -476,6 +504,7 @@ export function computeUserAnalytics({
       }
       const stat = topicStatsMap.get(t);
       stat.totalProblems++;
+      if (isRated) stat.ratedProblems++;
       if (isInd) stat.solvedIndependently++;
       if (hasSuccessfulRev) stat.revisedSuccessfully++;
       if (isDue) stat.dueForRevision++;
@@ -485,7 +514,7 @@ export function computeUserAnalytics({
   const topicProgress = Array.from(topicStatsMap.values())
     .map((stat) => ({
       ...stat,
-      independentRate: stat.totalProblems > 0 ? Math.round((stat.solvedIndependently / stat.totalProblems) * 100) : 0,
+      independentRate: stat.ratedProblems > 0 ? Math.round((stat.solvedIndependently / stat.ratedProblems) * 100) : 0,
     }))
     .sort((a, b) => b.totalProblems - a.totalProblems);
 
@@ -527,6 +556,8 @@ export function computeUserAnalytics({
       overdueCount,
       dueThisWeekCount,
       independentSolvingRate,
+      hintRate,
+      notRatedCount,
       betterSolutionReviewRate,
       dailyGoal,
       dailyProblemGoal,

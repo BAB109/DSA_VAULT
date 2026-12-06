@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Plus, Search, RotateCcw, AlertTriangle } from 'lucide-react';
+import { BookOpen, Plus, Search, RotateCcw, AlertTriangle, Link as LinkIcon, RefreshCw } from 'lucide-react';
 import { problemService } from '../services/problemService';
 import { Table, SearchInput, FilterSelect, Pagination } from '../components/Table';
 import { DifficultyBadge, StatusBadge, TopicTag, ReviewBadge } from '../components/Badges';
@@ -8,6 +8,7 @@ import { Card } from '../components/Card';
 import { LoadingState, ErrorState, EmptyState } from '../components/States';
 import { Button } from '../components/FormControls';
 import { ConfirmModal } from '../components/Modal';
+import CatalogLinkModal from '../components/CatalogLinkModal';
 
 const PAGE_SIZE = 10;
 
@@ -17,7 +18,9 @@ const STATUSES = [
   'Solved Independently',
   'Solved With Hint',
   'Solved With Help',
+  'Reviewed The Solution',
   'Unable To Solve',
+  { value: 'Not Rated', label: 'Not rated yet' },
 ];
 
 const SORT_OPTIONS = [
@@ -42,6 +45,12 @@ export default function Library() {
   const [filterStatus, setFilterStatus] = useState('');
   const [filterReviewed, setFilterReviewed] = useState('');
   const [filterRevision, setFilterRevision] = useState('');
+  const [filterSource, setFilterSource] = useState('all');
+  const [filterNeverRevised, setFilterNeverRevised] = useState('');
+
+  // Linking modal target
+  const [linkTarget, setLinkTarget] = useState(null);
+  const [autoLinking, setAutoLinking] = useState(false);
 
   // Sorting
   const [sortOption, setSortOption] = useState('newest');
@@ -91,6 +100,8 @@ export default function Library() {
       topic: filterTopic,
       reviewed: filterReviewed,
       revision: filterRevision,
+      source: filterSource !== 'all' ? filterSource : undefined,
+      never_revised: filterNeverRevised || undefined,
       sort: sortOption,
       page,
       limit: PAGE_SIZE,
@@ -125,6 +136,8 @@ export default function Library() {
     filterTopic,
     filterReviewed,
     filterRevision,
+    filterSource,
+    filterNeverRevised,
     sortOption,
     page,
   ]);
@@ -144,6 +157,8 @@ export default function Library() {
     setFilterStatus('');
     setFilterReviewed('');
     setFilterRevision('');
+    setFilterSource('all');
+    setFilterNeverRevised('');
     setSortOption('newest');
     setPage(1);
   };
@@ -156,8 +171,23 @@ export default function Library() {
     filterStatus ||
     filterReviewed ||
     filterRevision ||
+    filterSource !== 'all' ||
+    filterNeverRevised ||
     sortOption !== 'newest'
   );
+
+  const handleAutoLink = async () => {
+    setAutoLinking(true);
+    try {
+      const res = await problemService.autoLink();
+      alert(`Auto-link complete! Matched: ${res.matched || 0}, Unmatched: ${res.unmatched || 0}, Conflicts: ${res.conflicts || 0}`);
+      fetchProblems();
+    } catch (err) {
+      alert(err.message || 'Auto-link failed.');
+    } finally {
+      setAutoLinking(false);
+    }
+  };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
@@ -185,16 +215,48 @@ export default function Library() {
       label: 'Problem',
       render: (row) => (
         <div>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              navigate(`/problems/${row.id}`);
-            }}
-            className="font-medium text-gray-900 hover:text-indigo-600 text-left transition-colors cursor-pointer"
-          >
-            {row.title}
-          </button>
-          <p className="text-xs text-gray-400 mt-0.5">{row.platform}</p>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigate(`/problems/${row.id}`);
+              }}
+              className="font-medium text-gray-900 hover:text-indigo-600 text-left transition-colors cursor-pointer"
+            >
+              {row.title}
+            </button>
+            {row.source === 'tracker' && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200" title={row.sourceTrackerName ? `From ${row.sourceTrackerName}` : 'From Tracker'}>
+                Tracker
+              </span>
+            )}
+            {row.source === 'import' && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                Import
+              </span>
+            )}
+            {!row.catalogId && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLinkTarget(row);
+                }}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 px-1.5 py-0.5 rounded border border-amber-200 transition-colors"
+                title="Link to LeetCode Catalog"
+              >
+                <LinkIcon size={10} /> Link LC
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-xs text-gray-400 mt-0.5">
+            <span>{row.platform}</span>
+            {row.sourceTrackerName && (
+              <>
+                <span>•</span>
+                <span className="text-purple-600 font-medium">{row.sourceTrackerName}</span>
+              </>
+            )}
+          </div>
         </div>
       ),
     },
@@ -241,18 +303,33 @@ export default function Library() {
       render: (row) => <span className="text-xs text-gray-500">{row.solvingDate}</span>,
     },
     {
+      key: 'stage',
+      label: 'Stage',
+      width: 80,
+      render: (row) => (
+        <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+          S{row.stage || 1}
+        </span>
+      ),
+    },
+    {
       key: 'nextRevision',
       label: 'Next Revision',
-      width: 120,
+      width: 130,
       render: (row) => {
         const d = row.assessment?.nextRevisionDate;
         if (!d) return <span className="text-xs text-gray-400">—</span>;
         const overdue = d < today;
         return (
-          <span className={`text-xs inline-flex items-center gap-1 ${overdue ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
-            {overdue && <AlertTriangle size={11} />}
-            {d}
-          </span>
+          <div>
+            <span className={`text-xs inline-flex items-center gap-1 ${overdue ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
+              {overdue && <AlertTriangle size={11} />}
+              {d}
+            </span>
+            {row.lastResult && (
+              <p className="text-[10px] text-gray-400 truncate max-w-[120px]">{row.lastResult}</p>
+            )}
+          </div>
         );
       },
     },
@@ -306,9 +383,20 @@ export default function Library() {
             {totalCount} problem{totalCount !== 1 ? 's' : ''} recorded in your vault
           </p>
         </div>
-        <Button onClick={() => navigate('/add')}>
-          <Plus size={16} /> Add Problem
-        </Button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleAutoLink}
+            disabled={autoLinking}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 bg-white border border-gray-200 rounded-xl hover:bg-gray-50 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
+            title="Auto-link problems to LeetCode catalog"
+          >
+            <RefreshCw size={13} className={autoLinking ? 'animate-spin' : ''} />
+            {autoLinking ? 'Linking...' : 'Auto-Link Catalog'}
+          </button>
+          <Button onClick={() => navigate('/add')}>
+            <Plus size={16} /> Add Problem
+          </Button>
+        </div>
       </div>
 
       {/* Search, Filters & Sorting Bar */}
@@ -366,14 +454,37 @@ export default function Library() {
             placeholder="Better Solution"
           />
 
+          {/* Source Filter */}
+          <FilterSelect
+            value={filterSource}
+            onChange={(v) => { setFilterSource(v); setPage(1); }}
+            options={[
+              { value: 'all', label: 'All Sources' },
+              { value: 'manual', label: 'Manual' },
+              { value: 'tracker', label: 'Tracker' },
+              { value: 'import', label: 'Import' },
+            ]}
+            placeholder="Source"
+          />
+
           {/* Revision Status Filter */}
           <FilterSelect
-            value={filterRevision}
-            onChange={(v) => { setFilterRevision(v); setPage(1); }}
+            value={filterNeverRevised ? 'never_revised' : filterRevision}
+            onChange={(v) => {
+              if (v === 'never_revised') {
+                setFilterNeverRevised('true');
+                setFilterRevision('');
+              } else {
+                setFilterNeverRevised('');
+                setFilterRevision(v);
+              }
+              setPage(1);
+            }}
             options={[
               { value: 'due', label: 'Due today' },
               { value: 'overdue', label: 'Overdue' },
               { value: 'upcoming', label: 'Upcoming' },
+              { value: 'never_revised', label: 'Never revised' },
             ]}
             placeholder="Revision Status"
           />
@@ -462,6 +573,16 @@ export default function Library() {
         message={`Are you sure you want to permanently delete "${deleteTarget?.title}"? All associated revision history will be removed.`}
         confirmLabel={deleting ? "Deleting..." : "Delete"}
         danger
+      />
+
+      {/* Catalog Link Modal */}
+      <CatalogLinkModal
+        isOpen={Boolean(linkTarget)}
+        problem={linkTarget}
+        onClose={() => setLinkTarget(null)}
+        onLinked={() => {
+          fetchProblems();
+        }}
       />
     </div>
   );

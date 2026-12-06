@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { authService, getSession, clearSession } from '../services/authService';
 import { clearAdminToken } from '../services/adminApi';
+import { settingsService } from '../services/problemService';
 
 const AuthContext = createContext(null);
 
@@ -10,7 +11,20 @@ export function AuthProvider({ children }) {
   // On mount: verify the stored session is still valid
   useEffect(() => {
     authService.verifySession()
-      .then((s) => setSession(s))
+      .then((s) => {
+        setSession(s);
+        if (s) {
+          // Check if timezone_source is 'default' and auto-detect
+          settingsService.get().then((st) => {
+            if (st.timezoneSource === 'default' && typeof Intl !== 'undefined') {
+              const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+              if (detected) {
+                settingsService.detectTimezone(detected).catch(() => {});
+              }
+            }
+          }).catch(() => {});
+        }
+      })
       .catch(() => {
         clearSession();
         clearAdminToken();
@@ -29,12 +43,32 @@ export function AuthProvider({ children }) {
   const login = useCallback(async (credentials) => {
     const s = await authService.login(credentials);
     setSession(s);
+    if (s) {
+      settingsService.get().then((st) => {
+        if (st.timezoneSource === 'default' && typeof Intl !== 'undefined') {
+          const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (detected) {
+            settingsService.detectTimezone(detected).catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    }
     return s;
   }, []);
 
   const register = useCallback(async (credentials) => {
     const s = await authService.register(credentials);
     setSession(s);
+    if (s) {
+      settingsService.get().then((st) => {
+        if (st.timezoneSource === 'default' && typeof Intl !== 'undefined') {
+          const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (detected) {
+            settingsService.detectTimezone(detected).catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    }
     return s;
   }, []);
 

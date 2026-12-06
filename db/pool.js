@@ -3,6 +3,10 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+// Parse PostgreSQL DATE columns (type OID 1082) strictly as 'YYYY-MM-DD' strings,
+// preventing node-postgres from instantiating local-midnight Date objects that drift across timezones.
+pg.types.setTypeParser(1082, (val) => val);
+
 const { Pool } = pg;
 
 function isValidConnectionString(cs) {

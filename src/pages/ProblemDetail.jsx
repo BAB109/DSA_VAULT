@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import {
   Edit2, ExternalLink, ArrowLeft, FileText, CheckCircle,
   XCircle, Clock, Calendar, Tag, AlertCircle, Lightbulb,
-  History, ShieldAlert, BookOpen
+  History, ShieldAlert, BookOpen, Link as LinkIcon, Archive
 } from 'lucide-react';
 import { problemService } from '../services/problemService';
 import { isValidDriveUrl } from '../utils/driveUrl';
@@ -11,6 +11,7 @@ import { DifficultyBadge, StatusBadge, TopicTag, ConfidenceDots, ReviewBadge } f
 import { Card, CardHeader, CardBody } from '../components/Card';
 import { LoadingState, ErrorState } from '../components/States';
 import { Button } from '../components/FormControls';
+import CatalogLinkModal from '../components/CatalogLinkModal';
 
 /**
  * Clean reusable component for Google Drive notes links
@@ -18,6 +19,21 @@ import { Button } from '../components/FormControls';
  */
 function DriveNotesSection({ title, url }) {
   const hasLink = isValidDriveUrl(url);
+
+  const isRetired = problem.revisionStatus === 'retired';
+
+  const handleToggleRetire = async () => {
+    try {
+      if (isRetired) {
+        await problemService.unretireProblem(problem.id);
+      } else {
+        await problemService.retireProblem(problem.id);
+      }
+      load();
+    } catch (err) {
+      alert(err.message || 'Failed to update problem revision status.');
+    }
+  };
 
   return (
     <div className="p-4 bg-gray-50/70 border border-gray-200/80 rounded-xl flex items-center justify-between gap-4">
@@ -59,6 +75,7 @@ export default function ProblemDetail() {
   const [problem, setProblem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
 
   const load = () => {
     setLoading(true);
@@ -95,6 +112,21 @@ export default function ProblemDetail() {
   const keyInsight = improved.keyInsight || improved.lessonsLearned || '';
   const mistakes = assessment.mistakeCategories || [];
 
+  const isRetired = problem.revisionStatus === 'retired';
+
+  const handleToggleRetire = async () => {
+    try {
+      if (isRetired) {
+        await problemService.unretireProblem(problem.id);
+      } else {
+        await problemService.retireProblem(problem.id);
+      }
+      load();
+    } catch (err) {
+      alert(err.message || 'Failed to update problem revision status.');
+    }
+  };
+
   return (
     <div className="max-w-5xl mx-auto space-y-6 pb-12">
       {/* ── Top Navigation Bar ─────────────────────────────────────────────── */}
@@ -113,6 +145,24 @@ export default function ProblemDetail() {
               <DifficultyBadge difficulty={problem.difficulty} />
               <StatusBadge status={problem.status} />
               <ReviewBadge reviewed={improved.reviewed} />
+              {problem.source === 'tracker' && (
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">
+                  Tracker {problem.sourceTrackerName ? `(${problem.sourceTrackerName})` : ''}
+                </span>
+              )}
+              {problem.source === 'import' && (
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  Import
+                </span>
+              )}
+              {!problem.catalogId && (
+                <button
+                  onClick={() => setLinkModalOpen(true)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                >
+                  <LinkIcon size={11} /> Link to LeetCode
+                </button>
+              )}
             </div>
             <p className="text-xs text-gray-500 mt-1 flex items-center gap-2 flex-wrap">
               <span>Platform: <strong className="font-semibold text-gray-700">{problem.platform}</strong></span>
@@ -149,6 +199,16 @@ export default function ProblemDetail() {
               <ExternalLink size={13} /> Submission
             </a>
           )}
+          <button
+            onClick={handleToggleRetire}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors shadow-2xs cursor-pointer ${
+              isRetired
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+            }`}
+          >
+            <Archive size={13} /> {isRetired ? 'Unretire Problem' : 'Retire Problem'}
+          </button>
           <Button size="sm" onClick={() => navigate(`/problems/${id}/edit`)}>
             <Edit2 size={13} /> Edit
           </Button>
@@ -427,6 +487,11 @@ export default function ProblemDetail() {
                         {rev.notes}
                       </p>
                     )}
+                    {rev.reason && (
+                      <p className="text-[11px] text-indigo-700 bg-indigo-50/70 border border-indigo-100 rounded px-2 py-0.5 inline-block font-mono">
+                        {rev.reason}
+                      </p>
+                    )}
                   </div>
                 </div>
               ))}
@@ -434,6 +499,44 @@ export default function ProblemDetail() {
           )}
         </CardBody>
       </Card>
+
+      {/* ── 9. TRACKER HISTORY ────────────────────────────────────────────── */}
+      {problem.trackerHistory && problem.trackerHistory.length > 0 && (
+        <Card>
+          <CardHeader
+            title={`9. Tracker History (${problem.trackerHistory.length})`}
+            subtitle="Assignments and submissions across study group trackers"
+          />
+          <CardBody>
+            <div className="space-y-3">
+              {problem.trackerHistory.map((item, idx) => (
+                <div key={item.assignmentId || idx} className="p-3.5 bg-gray-50/80 border border-gray-100 rounded-xl flex items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-gray-900">{item.trackerName}</span>
+                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${item.isLate ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                        {item.isLate ? 'Late submission' : 'On-time submission'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-500">
+                      Assigned: {item.assignDate} • Submitted: {item.submittedAt ? new Date(item.submittedAt).toLocaleString() : '—'}
+                      {item.timeTaken ? ` • Time: ${item.timeTaken} min` : ''}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardBody>
+        </Card>
+      )}
+
+      {/* Catalog Link Modal */}
+      <CatalogLinkModal
+        isOpen={linkModalOpen}
+        problem={problem}
+        onClose={() => setLinkModalOpen(false)}
+        onLinked={() => load()}
+      />
     </div>
   );
 }

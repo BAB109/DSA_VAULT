@@ -79,12 +79,81 @@ export default function Settings() {
           title={
             <span className="flex items-center gap-2">
               <Sliders size={18} className="text-indigo-600" />
-              Spaced-Repetition Intervals
+              Scheduler Algorithm & Revision Intervals
             </span>
           }
-          subtitle="Customize the number of days between revision stages"
+          subtitle="Select your scheduling engine, daily study budget, and stage intervals"
         />
-        <CardBody>
+        <CardBody className="space-y-6">
+          {/* Scheduler Engine Selector */}
+          <div className="p-4 bg-gray-50/80 rounded-xl border border-gray-200/80 space-y-3">
+            <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
+              Scheduling Engine
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div
+                onClick={() => setSettings((s) => ({ ...s, schedulerVersion: 'classic' }))}
+                className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  settings.schedulerVersion === 'classic'
+                    ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-200'
+                    : 'bg-white border-gray-200 hover:border-gray-300'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-gray-900">Classic Fixed Intervals</span>
+                  {settings.schedulerVersion === 'classic' && (
+                    <span className="text-[10px] font-semibold bg-indigo-600 text-white px-2 py-0.5 rounded-full">Active</span>
+                  )}
+                </div>
+                <p className="text-xs text-gray-600 mt-1.5 leading-relaxed">
+                  Predictable fixed stages (1, 3, 7, 14, 30 days) progressing on independent solve and resetting on failure.
+                </p>
+              </div>
+
+              <div
+                onClick={() => setSettings((s) => ({ ...s, schedulerVersion: 'adaptive' }))}
+                className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
+                  settings.schedulerVersion === 'adaptive'
+                    ? 'bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-200'
+                    : 'bg-white border-gray-200 hover:border-gray-300'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-gray-900">Adaptive Smart Scheduler</span>
+                  {settings.schedulerVersion === 'adaptive' && (
+                    <span className="text-[10px] font-semibold bg-indigo-600 text-white px-2 py-0.5 rounded-full">Active</span>
+                  )}
+                </div>
+                <p className="text-xs text-gray-600 mt-1.5 leading-relaxed">
+                  Dynamic ease multiplier adjusting based on your solving speed, overdue boost, leech protection, and load balancing.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Daily Revision Time Budget */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 gap-3">
+            <div>
+              <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md mr-2">
+                Time Budget
+              </span>
+              <span className="text-sm font-medium text-gray-800">
+                Daily revision time budget (used to prioritize and fit today&apos;s reviews)
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="number"
+                min="5"
+                max="240"
+                value={settings.dailyRevisionMinutes ?? 30}
+                onChange={(e) => setSettings((s) => ({ ...s, dailyRevisionMinutes: Math.max(5, Math.min(240, Number(e.target.value))) }))}
+                className="w-20 px-3 py-1.5 text-sm font-bold bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 text-center text-gray-900"
+              />
+              <span className="text-xs font-medium text-gray-500">minutes</span>
+            </div>
+          </div>
+
           <div className="space-y-4">
             {[1, 2, 3, 4, 5].map((stageNum, index) => {
               const fieldKey = `stage${stageNum}`;
