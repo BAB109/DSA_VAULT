@@ -117,7 +117,9 @@ export async function requireTrackerMember(req, res, next) {
 
   const userId = req.user.id;
   const memRes = await pool.query(
-    `SELECT t.*, m.joined_at
+    `SELECT t.*, t.start_date::text AS start_date_str, m.joined_at,
+            to_char(m.counts_from, 'YYYY-MM-DD') AS counts_from,
+            to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF(t.timezone, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start
      FROM trackers t
      JOIN tracker_members m ON m.tracker_id = t.id
      WHERE t.id = $1 AND m.user_id = $2`,
@@ -130,7 +132,11 @@ export async function requireTrackerMember(req, res, next) {
   }
 
   req.tracker = memRes.rows[0];
-  req.membership = { joined_at: memRes.rows[0].joined_at };
+  req.membership = {
+    joined_at: memRes.rows[0].joined_at,
+    counts_from: memRes.rows[0].counts_from || null,
+    effective_start: memRes.rows[0].effective_start,
+  };
   next();
 }
 
@@ -405,7 +411,9 @@ router.get('/my', async (req, res) => {
   const userId = req.user.id;
 
   const trackersRes = await pool.query(
-    `SELECT t.id, t.name, t.public_code, t.timezone, t.per_day, t.start_date::text, t.created_at, m.joined_at
+    `SELECT t.id, t.name, t.public_code, t.timezone, t.per_day, t.start_date::text, t.created_at, m.joined_at,
+            to_char(m.counts_from, 'YYYY-MM-DD') AS counts_from,
+            to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF(t.timezone, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start
      FROM trackers t
      JOIN tracker_members m ON m.tracker_id = t.id
      WHERE m.user_id = $1
@@ -423,7 +431,11 @@ router.get('/my', async (req, res) => {
   );
 
   return res.status(200).json({
-    trackers: trackersRes.rows,
+    trackers: trackersRes.rows.map((r) => ({
+      ...r,
+      countsFrom: r.counts_from || null,
+      effectiveStart: r.effective_start,
+    })),
     pendingRequests: pendingRes.rows,
   });
 });
@@ -890,7 +902,10 @@ router.get('/:id', requireTrackerMember, async (req, res) => {
     publicCode: isAdmin ? req.tracker.public_code : undefined,
     timezone: req.tracker.timezone,
     perDay: req.tracker.per_day,
-    startDate: req.tracker.start_date,
+    startDate: req.tracker.start_date_str || req.tracker.start_date,
+    joinedAt: req.membership.joined_at,
+    countsFrom: req.membership.counts_from,
+    effectiveStart: req.membership.effective_start,
     sheetStatus,
     sheet: { status: sheetStatus },
     createdAt: req.tracker.created_at,
@@ -946,6 +961,7 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
   }
 
   const todayStr = getTodayInTimezone(timezone);
+  const effectiveStartStr = req.membership.effective_start;
 
   const { rows } = await pool.query(
     `SELECT a.id AS assignment_id, a.assign_date::text AS assign_date, a.catalog_id,
@@ -954,9 +970,9 @@ router.get('/:id/today', requireTrackerMember, async (req, res) => {
      FROM tracker_assignments a
      JOIN catalog_problems c ON c.id = a.catalog_id
      LEFT JOIN submissions s ON s.assignment_id = a.id AND s.user_id = $1
-     WHERE a.tracker_id = $2 AND a.assign_date = $3
+     WHERE a.tracker_id = $2 AND a.assign_date = $3 AND a.assign_date >= $4::date
      ORDER BY a.id ASC`,
-    [userId, trackerId, todayStr]
+    [userId, trackerId, todayStr, effectiveStartStr]
   );
 
   // Fetch all current members and their submissions for today's assignments
@@ -1078,7 +1094,7 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
   }
 
   const todayStr = getTodayInTimezone(timezone);
-  const joinedDateStr = getTodayInTimezone(timezone, new Date(req.membership.joined_at));
+  const effectiveStartStr = req.membership.effective_start;
 
   const { rows } = await pool.query(
     `SELECT a.id AS assignment_id, a.assign_date::text AS assign_date, a.catalog_id,
@@ -1092,7 +1108,7 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
          SELECT 1 FROM submissions s WHERE s.assignment_id = a.id AND s.user_id = $4
        )
      ORDER BY a.assign_date ASC, a.id ASC`,
-    [trackerId, todayStr, joinedDateStr, userId]
+    [trackerId, todayStr, effectiveStartStr, userId]
   );
 
   const catalogIds = [...new Set(rows.map((r) => r.catalog_id).filter(Boolean))];
@@ -1143,6 +1159,107 @@ router.get('/:id/pending', requireTrackerMember, async (req, res) => {
   });
 });
 
+// GET /api/trackers/:id/catchup - Fetch unsubmitted catch-up assignments (assign_date < effectiveStart)
+router.get('/:id/catchup', requireTrackerMember, async (req, res) => {
+  const { id: trackerId } = req.params;
+  const userId = req.user.id;
+  const timezone = req.tracker.timezone || 'Asia/Kolkata';
+
+  // Ensure assignments are generated through today
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await generateAssignments(trackerId, client);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const todayStr = getTodayInTimezone(timezone);
+  const effectiveStartStr = req.membership.effective_start;
+
+  const { rows: countRows } = await pool.query(
+    `SELECT COUNT(*)::int AS total_count
+     FROM tracker_assignments a
+     WHERE a.tracker_id = $1
+       AND a.assign_date < $2::date
+       AND a.assign_date <= $3::date
+       AND NOT EXISTS (
+         SELECT 1 FROM submissions s WHERE s.assignment_id = a.id AND s.user_id = $4
+       )`,
+    [trackerId, effectiveStartStr, todayStr, userId]
+  );
+  const totalCount = countRows[0]?.total_count || 0;
+
+  const { rows } = await pool.query(
+    `SELECT a.id AS assignment_id, a.assign_date::text AS assign_date, a.catalog_id,
+            c.lc_number, c.title, c.slug, c.difficulty, c.topic_tags
+     FROM tracker_assignments a
+     JOIN catalog_problems c ON c.id = a.catalog_id
+     WHERE a.tracker_id = $1
+       AND a.assign_date < $2::date
+       AND a.assign_date <= $3::date
+       AND NOT EXISTS (
+         SELECT 1 FROM submissions s WHERE s.assignment_id = a.id AND s.user_id = $4
+       )
+     ORDER BY a.assign_date ASC, a.id ASC
+     LIMIT 100`,
+    [trackerId, effectiveStartStr, todayStr, userId]
+  );
+
+  const catalogIds = [...new Set(rows.map((r) => r.catalog_id).filter(Boolean))];
+  const myLibraryMap = new Map();
+  if (catalogIds.length > 0) {
+    const { rows: libRows } = await pool.query(
+      `SELECT p.id as problem_id, p.catalog_id, p.confidence_level as stage, p.next_revision_at,
+              p.revision_status, p.retired_reason,
+        (
+          SELECT r.result
+          FROM revisions r
+          WHERE r.problem_id = p.id AND r.completed_at IS NOT NULL
+          ORDER BY r.scheduled_at DESC, r.completed_at DESC
+          LIMIT 1
+        ) as last_result
+       FROM problems p
+       WHERE p.user_id = $1 AND p.catalog_id = ANY($2)`,
+      [userId, catalogIds]
+    );
+    for (const lr of libRows) {
+      myLibraryMap.set(lr.catalog_id, {
+        problemId: lr.problem_id,
+        stage: lr.stage,
+        revisionStatus: lr.revision_status || 'active',
+        retiredReason: lr.retired_reason || null,
+        nextRevisionAt: lr.next_revision_at ? (typeof lr.next_revision_at === 'string' ? lr.next_revision_at.split('T')[0] : lr.next_revision_at.toISOString().split('T')[0]) : null,
+        lastResult: lr.last_result || null,
+      });
+    }
+  }
+
+  // Strictly personal read-only catch-up list; never include other members' data
+  const catchup = rows.map((r) => ({
+    assignmentId: r.assignment_id,
+    assignDate: r.assign_date,
+    catalogId: r.catalog_id,
+    lcNumber: r.lc_number,
+    title: r.title,
+    slug: r.slug,
+    difficulty: r.difficulty,
+    topicTags: r.topic_tags,
+    url: `https://leetcode.com/problems/${r.slug}/`,
+    myLibrary: myLibraryMap.get(r.catalog_id) || null,
+  }));
+
+  return res.status(200).json({
+    catchup,
+    totalCount,
+    effectiveStart: effectiveStartStr,
+  });
+});
+
 // POST /api/trackers/:id/assignments/:assignmentId/submit - Submit solution URL only
 router.post(
   '/:id/assignments/:assignmentId/submit',
@@ -1174,7 +1291,7 @@ router.post(
 
     // Check assignment exists and belongs to this tracker
     const assignRes = await pool.query(
-      `SELECT a.*, c.title, c.slug, c.difficulty
+      `SELECT a.*, a.assign_date::text AS assign_date_str, c.title, c.slug, c.difficulty
        FROM tracker_assignments a
        JOIN catalog_problems c ON c.id = a.catalog_id
        WHERE a.id = $1 AND a.tracker_id = $2`,
@@ -1326,17 +1443,29 @@ router.post(
         }
       }
 
+      // Compute is_catchup inside transaction from latest effectiveStart(member)
+      const memEffRes = await client.query(
+        `SELECT to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF(t.timezone, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start
+         FROM tracker_members m
+         JOIN trackers t ON t.id = m.tracker_id
+         WHERE m.tracker_id = $1 AND m.user_id = $2`,
+        [trackerId, userId]
+      );
+      const currentEffectiveStart = memEffRes.rows[0]?.effective_start || req.membership.effective_start;
+      const isCatchup = Boolean(currentEffectiveStart && assignment.assign_date_str < currentEffectiveStart);
+
       // Record submission and link it to the problem row
       const subRes = await client.query(
-        `INSERT INTO submissions (user_id, assignment_id, submitted_at, solution_url, time_taken, notes, problem_id)
-         VALUES ($1, $2, $3, $4, NULL, NULL, $5)
-         RETURNING id, submitted_at, solution_url, problem_id`,
+        `INSERT INTO submissions (user_id, assignment_id, submitted_at, solution_url, time_taken, notes, problem_id, is_catchup)
+         VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6)
+         RETURNING id, submitted_at, solution_url, problem_id, is_catchup`,
         [
           userId,
           assignmentId,
           submissionTimestamp,
           trimmedUrl,
           problemId,
+          isCatchup,
         ]
       );
 
@@ -1344,6 +1473,7 @@ router.post(
       return res.status(201).json({
         message: 'Submission recorded successfully.',
         submission: subRes.rows[0],
+        isCatchup,
         libraryCreated,
         nextRevisionAt,
         revisionStatus,

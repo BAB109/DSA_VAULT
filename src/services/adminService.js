@@ -77,6 +77,11 @@ export const adminService = {
     adminApi(`/admin/trackers/${trackerId}/invites/${inviteId}`, { method: 'DELETE' }),
   removeMember: (trackerId, userId) =>
     adminApi(`/admin/trackers/${trackerId}/members/${userId}/remove`, { method: 'POST' }),
+  setMemberCountsFrom: (trackerId, userId, countsFrom) =>
+    adminApi(`/admin/trackers/${trackerId}/members/${userId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ countsFrom }),
+    }),
 
   // Notifications & announcements
   announceTracker: (id, message) =>

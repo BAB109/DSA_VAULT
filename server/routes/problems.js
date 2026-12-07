@@ -546,7 +546,8 @@ router.get('/problems/:id', authenticateToken, async (req, res) => {
               'timeTaken', s.time_taken,
               'trackerName', trk2.name,
               'trackerId', trk2.id,
-              'isLate', ((s.submitted_at AT TIME ZONE COALESCE(NULLIF(trk2.timezone, ''), 'UTC'))::date > a.assign_date)
+              'isCatchup', s.is_catchup,
+              'isLate', (NOT s.is_catchup AND (s.submitted_at AT TIME ZONE COALESCE(NULLIF(trk2.timezone, ''), 'UTC'))::date > a.assign_date)
             ) ORDER BY s.submitted_at DESC
           )
            FROM submissions s

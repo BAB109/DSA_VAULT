@@ -11,6 +11,7 @@ import {
 import {
   fetchTrackerDetails,
   fetchTrackerMembers,
+  getMemberStats,
   removeTrackerMember,
   fetchTrackerJoinRequests,
   decideTrackerJoinRequest,
@@ -299,13 +300,13 @@ router.get('/trackers', async (req, res) => {
             `SELECT COUNT(DISTINCT s.id)::int AS count
              FROM submissions s
              JOIN tracker_assignments a ON a.id = s.assignment_id
-             WHERE a.tracker_id = $1 AND a.assign_date = $2`,
+             WHERE a.tracker_id = $1 AND a.assign_date = $2 AND s.is_catchup = false`,
             [trackerId, todayStr]
           );
           done = subRows[0]?.count || 0;
         }
 
-        // 4. Pending total across all members (unsubmitted assignments where assign_date < todayStr)
+        // 4. Pending total across all members (unsubmitted assignments where effectiveStart <= assign_date < todayStr)
         let pendingTotal = 0;
         if (memberCount > 0) {
           const { rows: pendingRows } = await pool.query(
@@ -315,7 +316,7 @@ router.get('/trackers', async (req, res) => {
              LEFT JOIN submissions s ON s.assignment_id = a.id AND s.user_id = m.user_id
              WHERE m.tracker_id = $1
                AND a.assign_date < $2
-               AND a.assign_date >= (m.joined_at AT TIME ZONE $3)::date
+               AND a.assign_date >= COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF($3, ''), 'Asia/Kolkata'))::date)
                AND s.id IS NULL`,
             [trackerId, todayStr, timezone]
           );
@@ -507,6 +508,94 @@ router.get('/trackers/:id/members', async (req, res) => {
   return res.status(200).json(members);
 });
 
+function isValidCalendarDate(dateStr) {
+  if (typeof dateStr !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return false;
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+// ── PUT /api/admin/trackers/:id/members/:userId ──────────────────────────────
+router.put('/trackers/:id/members/:userId', async (req, res) => {
+  const { id: trackerId, userId: targetUserId } = req.params;
+  const adminId = req.user.id;
+
+  if (!isValidUUID(trackerId) || !isValidUUID(targetUserId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker or member not found.' });
+  }
+
+  const rawCountsFrom = req.body?.countsFrom;
+  if (rawCountsFrom === undefined) {
+    return res.status(400).json({
+      error: 'INVALID_INPUT',
+      message: 'countsFrom must be a YYYY-MM-DD date string or null.',
+    });
+  }
+
+  if (rawCountsFrom !== null && !isValidCalendarDate(rawCountsFrom)) {
+    return res.status(400).json({
+      error: 'INVALID_DATE',
+      message: 'countsFrom must be a valid YYYY-MM-DD calendar date or null.',
+    });
+  }
+
+  const { rows: trackerRows } = await pool.query(
+    'SELECT id, timezone, start_date::text AS start_date FROM trackers WHERE id = $1',
+    [trackerId]
+  );
+  if (trackerRows.length === 0) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+  const tracker = trackerRows[0];
+  const timezone = tracker.timezone || 'Asia/Kolkata';
+  const todayInTrackerTz = getTodayInTimezone(timezone);
+
+  if (rawCountsFrom !== null) {
+    if (rawCountsFrom < tracker.start_date || rawCountsFrom > todayInTrackerTz) {
+      return res.status(400).json({
+        error: 'OUT_OF_RANGE',
+        message: `countsFrom must be between tracker start date (${tracker.start_date}) and today (${todayInTrackerTz}).`,
+      });
+    }
+  }
+
+  const { rows: memberRows } = await pool.query(
+    `SELECT user_id, joined_at, to_char(counts_from, 'YYYY-MM-DD') AS counts_from
+     FROM tracker_members
+     WHERE tracker_id = $1 AND user_id = $2`,
+    [trackerId, targetUserId]
+  );
+  if (memberRows.length === 0) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Member not found in tracker.' });
+  }
+  const prevCountsFrom = memberRows[0].counts_from || null;
+
+  await pool.query(
+    `UPDATE tracker_members
+     SET counts_from = $1::date
+     WHERE tracker_id = $2 AND user_id = $3`,
+    [rawCountsFrom, trackerId, targetUserId]
+  );
+
+  await writeAuditLog(adminId, 'update_member_counts_from', trackerId, {
+    targetUserId,
+    previousCountsFrom: prevCountsFrom,
+    countsFrom: rawCountsFrom,
+  });
+
+  const stats = await getMemberStats(trackerId);
+  const updatedMember = stats?.members?.find((m) => m.userId === targetUserId) || null;
+
+  return res.status(200).json({
+    message: rawCountsFrom ? `Counts from updated to ${rawCountsFrom}.` : 'Counts from reset to join date.',
+    countsFrom: updatedMember?.countsFrom ?? rawCountsFrom,
+    effectiveStart: updatedMember?.effectiveStart || rawCountsFrom || getTodayInTimezone(timezone, new Date(memberRows[0].joined_at)),
+    member: updatedMember,
+  });
+});
+
 // ── GET /api/admin/trackers/:id/submissions ──────────────────────────────────
 router.get('/trackers/:id/submissions', async (req, res) => {
   const { id: trackerId } = req.params;
@@ -521,7 +610,7 @@ router.get('/trackers/:id/submissions', async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT s.id, s.assignment_id, s.user_id, u.username, s.submitted_at, s.solution_url,
+      `SELECT s.id, s.assignment_id, s.user_id, u.username, s.submitted_at, s.solution_url, s.is_catchup,
               a.assign_date::text AS assign_date, a.catalog_id, c.lc_number, c.title
        FROM submissions s
        JOIN tracker_assignments a ON a.id = s.assignment_id
@@ -544,6 +633,7 @@ router.get('/trackers/:id/submissions', async (req, res) => {
         username: r.username,
         submittedAt: r.submitted_at,
         solutionUrl: r.solution_url,
+        isCatchup: Boolean(r.is_catchup),
       }))
     );
   } catch (err) {

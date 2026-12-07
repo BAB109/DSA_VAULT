@@ -117,10 +117,27 @@ export async function getTodaySummary(userId, now = new Date()) {
        AND trk.status = 'active'
        AND trk.notifications_enabled = true
        AND a.assign_date <= $2::date
-       AND (s.id IS NULL OR (s.submitted_at AT TIME ZONE $3)::date = $2::date)
+       AND a.assign_date >= COALESCE(tm.counts_from, (tm.joined_at AT TIME ZONE COALESCE(NULLIF(trk.timezone, ''), 'Asia/Kolkata'))::date)
+       AND (s.id IS NULL OR (s.is_catchup = false AND (s.submitted_at AT TIME ZONE $3)::date = $2::date))
      ORDER BY a.assign_date DESC, trk.name ASC, COALESCE(tsi.position, 2147483647) ASC, a.id ASC`,
     [userId, userToday, userTz]
   );
+
+  const { rows: catchupCountRows } = await pool.query(
+    `SELECT COUNT(*)::int AS catchup_count
+     FROM tracker_members tm
+     JOIN trackers trk ON tm.tracker_id = trk.id
+     JOIN tracker_assignments a ON a.tracker_id = trk.id
+     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.user_id = $1
+     WHERE tm.user_id = $1
+       AND trk.status = 'active'
+       AND trk.notifications_enabled = true
+       AND a.assign_date <= $2::date
+       AND a.assign_date < COALESCE(tm.counts_from, (tm.joined_at AT TIME ZONE COALESCE(NULLIF(trk.timezone, ''), 'Asia/Kolkata'))::date)
+       AND s.id IS NULL`,
+    [userId, userToday]
+  );
+  const catchupAvailableCount = catchupCountRows[0]?.catchup_count || 0;
 
   const trackerItems = trkRows.map((r) => ({
     assignmentId: r.assignment_id,
@@ -165,6 +182,7 @@ export async function getTodaySummary(userId, now = new Date()) {
       revisionsTotal: overdue.length + dueToday.length,
       trackerPendingCount,
       trackerCompletedTodayCount,
+      catchupAvailableCount,
     },
   };
 }

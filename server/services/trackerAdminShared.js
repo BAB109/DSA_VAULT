@@ -108,37 +108,63 @@ export async function getMemberStats(trackerId, client = pool) {
   };
 
   // 2. Member aggregations computed in SQL with timezone-awareness
+  // effectiveStart(member) = COALESCE(m.counts_from, (m.joined_at AT TIME ZONE t.timezone)::date)
   const { rows: memberStatsRows } = await client.query(
     `SELECT 
        m.user_id,
        u.username,
        m.joined_at,
        to_char(m.joined_at AT TIME ZONE t.timezone, 'YYYY-MM-DD') AS join_date_str,
+       to_char(m.counts_from, 'YYYY-MM-DD') AS counts_from_str,
+       to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE t.timezone)::date), 'YYYY-MM-DD') AS effective_start_str,
        COUNT(a.id)::int AS released,
-       COUNT(s.id)::int AS submitted,
-       COUNT(CASE WHEN s.id IS NOT NULL AND to_char(s.submitted_at AT TIME ZONE t.timezone, 'YYYY-MM-DD') = a.assign_date::text THEN 1 END)::int AS on_time,
-       COUNT(CASE WHEN s.id IS NOT NULL AND to_char(s.submitted_at AT TIME ZONE t.timezone, 'YYYY-MM-DD') <> a.assign_date::text THEN 1 END)::int AS late,
+       COUNT(CASE WHEN s.id IS NOT NULL AND s.is_catchup = false THEN 1 END)::int AS submitted,
+       COUNT(CASE WHEN s.id IS NOT NULL AND s.is_catchup = false AND to_char(s.submitted_at AT TIME ZONE t.timezone, 'YYYY-MM-DD') = a.assign_date::text THEN 1 END)::int AS on_time,
+       COUNT(CASE WHEN s.id IS NOT NULL AND s.is_catchup = false AND to_char(s.submitted_at AT TIME ZONE t.timezone, 'YYYY-MM-DD') <> a.assign_date::text THEN 1 END)::int AS late,
        COUNT(CASE WHEN a.assign_date < $2::date AND s.id IS NULL THEN 1 END)::int AS pending,
-       COUNT(CASE WHEN a.assign_date = $2::date AND s.id IS NOT NULL THEN 1 END)::int AS today_done,
+       COUNT(CASE WHEN a.assign_date = $2::date AND s.id IS NOT NULL AND s.is_catchup = false THEN 1 END)::int AS today_done,
        COUNT(CASE WHEN a.assign_date = $2::date THEN 1 END)::int AS today_total,
-       MAX(s.submitted_at) AS last_submitted_at
+       MAX(CASE WHEN s.is_catchup = false THEN s.submitted_at END) AS last_submitted_at
      FROM tracker_members m
      JOIN users u ON u.id = m.user_id
-     CROSS JOIN (SELECT id, timezone FROM trackers WHERE id = $1) t
+     CROSS JOIN (SELECT id, COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata') AS timezone FROM trackers WHERE id = $1) t
      LEFT JOIN tracker_assignments a 
        ON a.tracker_id = m.tracker_id
       AND a.assign_date <= $2::date 
-      AND a.assign_date >= (m.joined_at AT TIME ZONE t.timezone)::date
+      AND a.assign_date >= COALESCE(m.counts_from, (m.joined_at AT TIME ZONE t.timezone)::date)
      LEFT JOIN submissions s 
        ON s.assignment_id = a.id 
       AND s.user_id = m.user_id
      WHERE m.tracker_id = $1
-     GROUP BY m.user_id, u.username, m.joined_at, t.timezone
+     GROUP BY m.user_id, u.username, m.joined_at, m.counts_from, t.timezone
      ORDER BY m.joined_at ASC`,
     [trackerId, todayStr]
   );
 
-  // 3. For streak calculation (existing on-time rule):
+  // 2b. Catch-up aggregations per member (assign_date < effectiveStart)
+  const { rows: catchupStatsRows } = await client.query(
+    `SELECT
+       m.user_id,
+       COUNT(a.id)::int AS catchup_total,
+       COUNT(s.id)::int AS catchup_done
+     FROM tracker_members m
+     CROSS JOIN (SELECT id, COALESCE(NULLIF(timezone, ''), 'Asia/Kolkata') AS timezone FROM trackers WHERE id = $1) t
+     LEFT JOIN tracker_assignments a
+       ON a.tracker_id = m.tracker_id
+      AND a.assign_date <= $2::date
+      AND a.assign_date < COALESCE(m.counts_from, (m.joined_at AT TIME ZONE t.timezone)::date)
+     LEFT JOIN submissions s
+       ON s.assignment_id = a.id
+      AND s.user_id = m.user_id
+     WHERE m.tracker_id = $1
+     GROUP BY m.user_id`,
+    [trackerId, todayStr]
+  );
+  const catchupStatsMap = new Map(
+    catchupStatsRows.map((c) => [c.user_id, { total: c.catchup_total || 0, done: c.catchup_done || 0 }])
+  );
+
+  // 3. For streak calculation (existing on-time rule, excluding catch-up):
   const { rows: allAssignments } = await client.query(
     `SELECT id, assign_date::text AS assign_date
      FROM tracker_assignments
@@ -151,7 +177,7 @@ export async function getMemberStats(trackerId, client = pool) {
     `SELECT s.user_id, s.assignment_id, a.assign_date::text AS assign_date, s.submitted_at
      FROM submissions s
      JOIN tracker_assignments a ON a.id = s.assignment_id
-     WHERE a.tracker_id = $1 AND a.assign_date <= $2::date`,
+     WHERE a.tracker_id = $1 AND a.assign_date <= $2::date AND s.is_catchup = false`,
     [trackerId, todayStr]
   );
 
@@ -165,8 +191,8 @@ export async function getMemberStats(trackerId, client = pool) {
 
   const members = memberStatsRows.map((r) => {
     const userId = r.user_id;
-    const joinDateStr = r.join_date_str;
-    const memberAssignments = allAssignments.filter((a) => a.assign_date >= joinDateStr);
+    const effectiveStartStr = r.effective_start_str;
+    const memberAssignments = allAssignments.filter((a) => a.assign_date >= effectiveStartStr);
     const subMap = userSubsMap.get(userId) || new Map();
 
     const assignmentsByDate = new Map();
@@ -219,6 +245,7 @@ export async function getMemberStats(trackerId, client = pool) {
     const released = r.released;
     const submitted = r.submitted;
     const completionPct = released === 0 ? 0 : Math.round((submitted / released) * 100);
+    const catchupCounts = catchupStatsMap.get(userId) || { total: 0, done: 0 };
 
     return {
       userId,
@@ -226,6 +253,12 @@ export async function getMemberStats(trackerId, client = pool) {
       username: r.username,
       joinedAt: r.joined_at,
       joined_at: r.joined_at,
+      joinDate: r.join_date_str,
+      join_date: r.join_date_str,
+      countsFrom: r.counts_from_str || null,
+      counts_from: r.counts_from_str || null,
+      effectiveStart: effectiveStartStr,
+      effective_start: effectiveStartStr,
       released,
       submitted,
       onTime: r.on_time,
@@ -244,6 +277,10 @@ export async function getMemberStats(trackerId, client = pool) {
       completion_pct: completionPct,
       streak,
       on_time_streak: streak,
+      catchupTotal: catchupCounts.total,
+      catchup_total: catchupCounts.total,
+      catchupDone: catchupCounts.done,
+      catchup_done: catchupCounts.done,
       lastSubmittedAt: r.last_submitted_at ? new Date(r.last_submitted_at).toISOString() : null,
       last_submitted_at: r.last_submitted_at ? new Date(r.last_submitted_at).toISOString() : null,
     };

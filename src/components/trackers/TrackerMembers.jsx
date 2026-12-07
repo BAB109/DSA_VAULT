@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Trash2, Flame, AlertTriangle, AlertCircle,
-  ArrowUpDown, ArrowUp, ArrowDown, Users, RefreshCw
+  ArrowUpDown, ArrowUp, ArrowDown, Users, RefreshCw,
+  Pencil, RotateCcw, Check, X
 } from 'lucide-react';
 import { Card, CardHeader, CardBody } from '../Card';
 import { adminService } from '../../services/adminService';
@@ -41,6 +42,10 @@ export function TrackerMembers({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [removingUserId, setRemovingUserId] = useState(null);
+  const [editingCountsUserId, setEditingCountsUserId] = useState(null);
+  const [countsFromDraft, setCountsFromDraft] = useState('');
+  const [countsFromError, setCountsFromError] = useState(null);
+  const [savingCountsUserId, setSavingCountsUserId] = useState(null);
 
   // Sorting state: default completionPct desc, then username asc
   const [sortField, setSortField] = useState('completionPct');
@@ -117,6 +122,33 @@ export function TrackerMembers({
       alert(err.message || 'Failed to remove member.');
     } finally {
       setRemovingUserId(null);
+    }
+  };
+
+  const openCountsEditor = (member) => {
+    setEditingCountsUserId(member.userId);
+    setCountsFromDraft(member.countsFrom || member.effectiveStart || '');
+    setCountsFromError(null);
+  };
+
+  const closeCountsEditor = () => {
+    setEditingCountsUserId(null);
+    setCountsFromDraft('');
+    setCountsFromError(null);
+  };
+
+  const handleSaveCountsFrom = async (userId, nextValue) => {
+    setSavingCountsUserId(userId);
+    setCountsFromError(null);
+    try {
+      const payload = nextValue === null ? null : (countsFromDraft || '').trim() || null;
+      await activeService.setMemberCountsFrom(trackerId, userId, payload);
+      await fetchMembers();
+      closeCountsEditor();
+    } catch (err) {
+      setCountsFromError(err.data?.message || err.message || 'Failed to update start date.');
+    } finally {
+      setSavingCountsUserId(null);
     }
   };
 
@@ -308,7 +340,7 @@ export function TrackerMembers({
                           isYou ? 'bg-indigo-50/30' : ''
                         }`}
                       >
-                        {/* Member Name + You Badge */}
+                        {/* Member Name + You Badge + Counts from */}
                         <td className="py-3 px-4 font-semibold text-gray-900">
                           <div className="flex items-center gap-2">
                             <span className="truncate max-w-[150px]">{m.username}</span>
@@ -318,14 +350,89 @@ export function TrackerMembers({
                               </span>
                             )}
                           </div>
-                          <span className="text-[11px] font-normal text-gray-400 block mt-0.5">
-                            Joined {new Date(m.joinedAt).toLocaleDateString()}
-                          </span>
+                          <div className="text-[11px] font-normal text-gray-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>Joined {new Date(m.joinedAt).toLocaleDateString()}</span>
+                            {m.countsFrom && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                                Counts from {m.countsFrom}
+                              </span>
+                            )}
+                            {isAdmin && editingCountsUserId !== m.userId && (
+                              <button
+                                type="button"
+                                onClick={() => openCountsEditor(m)}
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-600 hover:text-indigo-800 underline"
+                                title="Set optional start date for stats & streak"
+                              >
+                                <Pencil size={10} />
+                                <span>{m.countsFrom ? 'Edit start' : 'Counts from'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {isAdmin && editingCountsUserId === m.userId && (
+                            <div className="mt-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 max-w-xs">
+                              <label className="block text-[11px] font-semibold text-gray-700">
+                                Counts from (stats &amp; streak start)
+                              </label>
+                              <input
+                                type="date"
+                                value={countsFromDraft}
+                                onChange={(e) => {
+                                  setCountsFromDraft(e.target.value);
+                                  setCountsFromError(null);
+                                }}
+                                className="w-full min-h-[36px] px-2 py-1 text-xs font-normal border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                              <p className="text-[10px] font-normal text-gray-500 leading-snug">
+                                Earlier assignments become optional catch-up and don&apos;t affect stats or streak.
+                              </p>
+                              {countsFromError && (
+                                <p className="text-[11px] font-normal text-red-600">{countsFromError}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingCountsUserId === m.userId || !countsFromDraft}
+                                  onClick={() => handleSaveCountsFrom(m.userId, countsFromDraft)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md disabled:opacity-50"
+                                >
+                                  <Check size={11} />
+                                  <span>Save</span>
+                                </button>
+                                {m.countsFrom && (
+                                  <button
+                                    type="button"
+                                    disabled={savingCountsUserId === m.userId}
+                                    onClick={() => handleSaveCountsFrom(m.userId, null)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 rounded-md disabled:opacity-50"
+                                  >
+                                    <RotateCcw size={10} />
+                                    <span>Reset</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={savingCountsUserId === m.userId}
+                                  onClick={closeCountsEditor}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-gray-500 hover:text-gray-700"
+                                >
+                                  <X size={11} />
+                                  <span>Cancel</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </td>
 
-                        {/* Released */}
+                        {/* Released (+ optional Catch-up x/y) */}
                         <td className="py-3 px-3 text-center font-mono font-semibold text-gray-800">
-                          {m.released}
+                          <div>{m.released}</div>
+                          {(m.catchupTotal ?? 0) > 0 && (
+                            <div className="text-[10px] text-gray-400 font-normal">
+                              Catch-up {m.catchupDone ?? 0}/{m.catchupTotal}
+                            </div>
+                          )}
                         </td>
 
                         {/* Submitted (on-time / late small text) */}
@@ -478,6 +585,11 @@ export function TrackerMembers({
                       <div className="p-1.5 bg-gray-50 rounded-lg">
                         <span className="text-[10px] text-gray-400 uppercase font-semibold block">Released</span>
                         <span className="font-mono font-bold text-xs text-gray-900">{m.released}</span>
+                        {(m.catchupTotal ?? 0) > 0 && (
+                          <span className="text-[9px] text-gray-400 block font-normal">
+                            Catch-up {m.catchupDone ?? 0}/{m.catchupTotal}
+                          </span>
+                        )}
                       </div>
 
                       <div className="p-1.5 bg-gray-50 rounded-lg">
@@ -507,10 +619,83 @@ export function TrackerMembers({
                       </div>
                     </div>
 
-                    {/* Footer: Joined date & Last Active */}
-                    <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
-                      <span>Joined {new Date(m.joinedAt).toLocaleDateString()}</span>
-                      <span>Active: {formatRelativeTime(m.lastSubmittedAt)}</span>
+                    {/* Footer: Joined date, Counts from & Last Active */}
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-400">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>Joined {new Date(m.joinedAt).toLocaleDateString()}</span>
+                          {m.countsFrom && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                              Counts from {m.countsFrom}
+                            </span>
+                          )}
+                          {isAdmin && editingCountsUserId !== m.userId && (
+                            <button
+                              type="button"
+                              onClick={() => openCountsEditor(m)}
+                              className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-600 hover:text-indigo-800 underline"
+                            >
+                              <Pencil size={10} />
+                              <span>{m.countsFrom ? 'Edit start' : 'Counts from'}</span>
+                            </button>
+                          )}
+                        </div>
+                        <span>Active: {formatRelativeTime(m.lastSubmittedAt)}</span>
+                      </div>
+
+                      {isAdmin && editingCountsUserId === m.userId && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                          <label className="block text-xs font-semibold text-gray-700">
+                            Counts from (stats &amp; streak start)
+                          </label>
+                          <input
+                            type="date"
+                            value={countsFromDraft}
+                            onChange={(e) => {
+                              setCountsFromDraft(e.target.value);
+                              setCountsFromError(null);
+                            }}
+                            className="w-full min-h-[44px] px-2.5 py-1.5 text-xs border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                          <p className="text-[11px] text-gray-500 leading-snug">
+                            Earlier assignments become optional catch-up and don&apos;t affect stats or streak.
+                          </p>
+                          {countsFromError && (
+                            <p className="text-xs text-red-600">{countsFromError}</p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingCountsUserId === m.userId || !countsFromDraft}
+                              onClick={() => handleSaveCountsFrom(m.userId, countsFromDraft)}
+                              className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-md disabled:opacity-50"
+                            >
+                              <Check size={12} />
+                              <span>Save</span>
+                            </button>
+                            {m.countsFrom && (
+                              <button
+                                type="button"
+                                disabled={savingCountsUserId === m.userId}
+                                onClick={() => handleSaveCountsFrom(m.userId, null)}
+                                className="min-h-[38px] inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 rounded-md disabled:opacity-50"
+                              >
+                                <RotateCcw size={11} />
+                                <span>Reset</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={savingCountsUserId === m.userId}
+                              onClick={closeCountsEditor}
+                              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:text-gray-700"
+                            >
+                              <X size={12} />
+                              <span>Cancel</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

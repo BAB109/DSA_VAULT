@@ -161,6 +161,11 @@ export function buildDigestPayload(summary, prefs) {
     lines.push(`Reviews due: ${reviewsDue} (${reviewsOverdue} overdue)`);
   }
 
+  const catchupAvailable = summary.summary?.catchupAvailableCount ?? 0;
+  if (catchupAvailable > 0) {
+    lines.push(`Catch-up available: ${catchupAvailable}`);
+  }
+
   if (lines.length === 0) {
     lines.push('Ready whenever you are — a steady session builds mastery.');
   }

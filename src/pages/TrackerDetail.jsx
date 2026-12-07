@@ -3,7 +3,8 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   Clock, CheckCircle2, Circle, AlertCircle, AlertTriangle,
   ExternalLink, ArrowLeft, Flame, LogOut,
-  Shield, FileSpreadsheet, Sparkles, BookOpen, Users, X
+  Shield, FileSpreadsheet, Sparkles, BookOpen, Users, X,
+  ChevronDown, ChevronRight
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { trackerService } from '../services/trackerService';
@@ -58,6 +59,8 @@ export default function TrackerDetail() {
   const [tracker, setTracker] = useState(null);
   const [todayData, setTodayData] = useState({ sheetEmpty: false, sheetComplete: false, assignments: [] });
   const [pendingData, setPendingData] = useState({ pending: [], count: 0 });
+  const [catchupData, setCatchupData] = useState({ catchup: [], totalCount: 0 });
+  const [isCatchupExpanded, setIsCatchupExpanded] = useState(false);
   const [roomData, setRoomData] = useState(null);
   const [membersData, setMembersData] = useState([]);
 
@@ -79,13 +82,14 @@ export default function TrackerDetail() {
     try {
       setError(null);
       setIsNotFound(false);
-      const [trackerRes, todayRes, pendingRes, boardRes, settingsRes] = await Promise.all([
+      const [trackerRes, todayRes, pendingRes, catchupRes, boardRes, settingsRes] = await Promise.all([
         trackerService.getTracker(trackerId),
         trackerService.getToday(trackerId).catch((err) => {
           if (err.status === 404) return null;
           throw err;
         }),
         trackerService.getPending(trackerId).catch(() => ({ pending: [], count: 0 })),
+        trackerService.getCatchup(trackerId).catch(() => ({ catchup: [], totalCount: 0 })),
         trackerService.getBoard(trackerId).catch(() => null),
         settingsService.get().catch(() => null),
       ]);
@@ -102,6 +106,7 @@ export default function TrackerDetail() {
       setTracker(trackerRes);
       setTodayData(todayRes || { sheetEmpty: false, sheetComplete: false, assignments: [] });
       setPendingData(pendingRes || { pending: [], count: 0 });
+      setCatchupData(catchupRes || { catchup: [], totalCount: 0 });
 
       if (boardRes) {
         setRoomData(boardRes.room || null);
@@ -600,6 +605,106 @@ export default function TrackerDetail() {
                   </Card>
                 );
               })}
+            </div>
+          )}
+
+          {/* Optional Catch-up Section (collapsed by default when N > 0, hidden when 0) */}
+          {(catchupData.totalCount ?? catchupData.catchup?.length ?? 0) > 0 && (
+            <div className="pt-2 border-t border-gray-200/80 space-y-3">
+              <button
+                type="button"
+                onClick={() => setIsCatchupExpanded((prev) => !prev)}
+                aria-expanded={isCatchupExpanded}
+                className="w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-3 bg-slate-50 hover:bg-slate-100/80 border border-slate-200 rounded-xl text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-gray-800">
+                      Catch up ({catchupData.totalCount ?? catchupData.catchup?.length ?? 0})
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600">
+                      Optional
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Earlier problems released before your start date — completing them won&apos;t affect your stats or streak.
+                  </p>
+                </div>
+                {isCatchupExpanded ? (
+                  <ChevronDown size={18} className="text-gray-500 shrink-0" />
+                ) : (
+                  <ChevronRight size={18} className="text-gray-500 shrink-0" />
+                )}
+              </button>
+
+              {isCatchupExpanded && (
+                <div className="space-y-3">
+                  {catchupData.totalCount > (catchupData.catchup?.length || 0) && (
+                    <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                      Showing oldest {catchupData.catchup.length} of {catchupData.totalCount} catch-up problems.
+                    </p>
+                  )}
+
+                  {catchupData.catchup?.map((item) => {
+                    const lcUrl = `https://leetcode.com/problems/${item.slug}/`;
+
+                    return (
+                      <Card key={item.assignmentId} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-slate-200/90">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-mono font-bold text-gray-400">
+                              #{item.lcNumber}
+                            </span>
+                            <a
+                              href={lcUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-sm font-bold text-gray-900 hover:text-indigo-600 inline-flex items-center gap-1"
+                            >
+                              <span>{item.title}</span>
+                              <ExternalLink size={12} className="text-gray-400" />
+                            </a>
+                            <DifficultyBadge difficulty={item.difficulty} />
+                            {item.myLibrary ? (
+                              <span className="text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                                {item.myLibrary.revisionStatus === 'retired'
+                                  ? `In your library · ${item.myLibrary.retiredReason === 'graduated' ? 'Mastered' : 'Not revising'}`
+                                  : `In your library · Next review ${item.myLibrary.nextRevisionAt || 'not scheduled'}`}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-medium text-gray-400 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-full">
+                                Not in your library yet
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 mt-1.5">
+                            <span className="text-xs text-gray-500">
+                              Assigned {item.assignDate}
+                            </span>
+                            <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                              Catch-up
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="w-full lg:w-auto">
+                          <InlineSubmitBar
+                            trackerId={trackerId}
+                            assignment={item}
+                            defaultRevise={autoAddToRevision}
+                            onSuccess={(res) => {
+                              if (!res?.refreshOnly && res?.message) {
+                                showToast(res.message);
+                              }
+                              fetchTrackerData();
+                            }}
+                          />
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

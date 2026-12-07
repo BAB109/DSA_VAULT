@@ -25,11 +25,12 @@ export const trackerService = {
   // Assignments & Submissions
   getToday: (id) => apiClient(`/trackers/${id}/today`),
   getPending: (id) => apiClient(`/trackers/${id}/pending`),
+  getCatchup: (id) => apiClient(`/trackers/${id}/catchup`),
   getBoard: (id) => apiClient(`/trackers/${id}/board`),
-  submitSolution: (trackerId, assignmentId, { solutionUrl }) =>
+  submitSolution: (trackerId, assignmentId, { solutionUrl, revise }) =>
     apiClient(`/trackers/${trackerId}/assignments/${assignmentId}/submit`, {
       method: 'POST',
-      body: JSON.stringify({ solutionUrl }),
+      body: JSON.stringify({ solutionUrl, ...(typeof revise === 'boolean' ? { revise } : {}) }),
     }),
   updateSubmissionLink: (trackerId, submissionId, { solutionUrl }) =>
     apiClient(`/trackers/${trackerId}/submissions/${submissionId}`, {
