@@ -224,8 +224,8 @@ export default function AdminTrackerDetail() {
       adminService.getMembers(trackerId).then((res) => {
         const list = res?.members || (Array.isArray(res) ? res : []);
         setMembersForPreview(list);
-        if (list.length > 0 && !previewUserId) {
-          setPreviewUserId(list[0].userId || list[0].id || '');
+        if (list.length > 0) {
+          setPreviewUserId((prev) => prev || (list[0].userId || list[0].id || ''));
         }
       }).catch(() => {});
 
@@ -241,7 +241,7 @@ export default function AdminTrackerDetail() {
         });
       }).catch(() => {});
     }
-  }, [activeTab, fetchAudit, fetchSubmissions, trackerId, previewUserId]);
+  }, [activeTab, fetchAudit, fetchSubmissions, trackerId]);
 
   // ── Debounced Catalog Search with Out-of-Order Guards ───────────────────────
   useEffect(() => {

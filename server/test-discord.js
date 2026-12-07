@@ -16,6 +16,7 @@ import {
   decryptWebhookUrl,
   encryptWebhookUrl,
   postDiscordWebhook,
+  resetDiscordRateLimitState,
   sanitizeDiscordText,
   validateDiscordWebhookUrl,
 } from './services/discord.js';
@@ -60,13 +61,26 @@ async function registerUser(username, fetchFn) {
 }
 
 function fakeResponse(status, jsonBody = {}, extra = {}) {
+  const hdrMap = {};
+  if (extra.retryAfter !== undefined && extra.retryAfter !== null) {
+    hdrMap['retry-after'] = String(extra.retryAfter);
+  }
+  if (extra.headers && typeof extra.headers === 'object') {
+    for (const [k, v] of Object.entries(extra.headers)) {
+      if (v !== undefined && v !== null) {
+        hdrMap[k.toLowerCase()] = String(v);
+      }
+    }
+  }
   return {
     status,
     type: extra.type || 'basic',
     headers: {
-      get: (k) => (k.toLowerCase() === 'retry-after' && extra.retryAfter ? String(extra.retryAfter) : null),
+      get: (k) => hdrMap[k.toLowerCase()] ?? null,
     },
-    json: async () => jsonBody,
+    json: extra.throwJson
+      ? async () => { throw new Error('Unexpected HTML body'); }
+      : async () => jsonBody,
   };
 }
 
@@ -236,6 +250,98 @@ async function runTests() {
     );
     assert.strictEqual(res401.ok, false);
     assert.strictEqual(res401.disableConfig, true);
+
+    // Test c2: Long Retry-After (>10s), HTML 429 header fallback, exponential backoff, & FIFO queue
+    resetDiscordRateLimitState();
+
+    // 1) Long Retry-After (15s) honored up to maxRetryWaitMs (30s) instead of clamping at 10s
+    const longSleeps = [];
+    let longAttempts = 0;
+    const longRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'Long retry_after' },
+      {
+        maxRetries: 1,
+        maxRetryWaitMs: 30000,
+        fetchImpl: async () => {
+          longAttempts++;
+          if (longAttempts === 1) return fakeResponse(429, { retry_after: 15 });
+          return fakeResponse(204);
+        },
+        sleepImpl: async (ms) => { longSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(longRes.ok, true);
+    assert.deepStrictEqual(longSleeps, [15000]);
+
+    // 2) Non-JSON Cloudflare HTML 429 + missing header uses exponential backoff across maxRetries=3
+    resetDiscordRateLimitState();
+    const expSleeps = [];
+    let expAttempts = 0;
+    const expRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'Exp backoff' },
+      {
+        maxRetries: 3,
+        baseBackoffMs: 1000,
+        fetchImpl: async () => {
+          expAttempts++;
+          if (expAttempts <= 3) return fakeResponse(429, null, { throwJson: true });
+          return fakeResponse(204);
+        },
+        sleepImpl: async (ms) => { expSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(expRes.ok, true);
+    assert.strictEqual(expAttempts, 4);
+    assert.deepStrictEqual(expSleeps, [1000, 2000, 4000]);
+
+    // 3) Per-webhook FIFO queue serializes concurrent requests + proactive X-RateLimit-Remaining: 0 cooldown
+    resetDiscordRateLimitState();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const queueOrder = [];
+    const proactiveSleeps = [];
+    const q1 = postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'First' },
+      {
+        fetchImpl: async (_url, opts) => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          queueOrder.push(JSON.parse(opts.body).content);
+          await new Promise((r) => setTimeout(r, 15));
+          inFlight--;
+          return fakeResponse(204, {}, {
+            headers: {
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset-after': '1.5',
+            },
+          });
+        },
+        sleepImpl: async (ms) => { proactiveSleeps.push(ms); },
+      }
+    );
+    const q2 = postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'Second' },
+      {
+        fetchImpl: async (_url, opts) => {
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          queueOrder.push(JSON.parse(opts.body).content);
+          inFlight--;
+          return fakeResponse(204);
+        },
+        sleepImpl: async (ms) => { proactiveSleeps.push(ms); },
+      }
+    );
+    const [qr1, qr2] = await Promise.all([q1, q2]);
+    assert.strictEqual(qr1.ok && qr2.ok, true);
+    assert.strictEqual(maxInFlight, 1, 'Concurrent sends to same webhook must serialize through FIFO queue');
+    assert.deepStrictEqual(queueOrder, ['First', 'Second']);
+    assert.ok(proactiveSleeps.length === 1 && proactiveSleeps[0] >= 1200 && proactiveSleeps[0] <= 1500, 'Second request must wait for X-RateLimit-Reset-After');
+    resetDiscordRateLimitState();
 
     // -------------------------------------------------------------------------
     // Test d (unit): Neutralization + long message truncation < 2000 chars
@@ -738,7 +844,9 @@ async function runTests() {
   }
 }
 
-runTests().catch((err) => {
-  console.error('❌ Test failed:', err);
-  process.exit(1);
-});
+runTests()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error('❌ Test failed:', err);
+    process.exit(1);
+  });

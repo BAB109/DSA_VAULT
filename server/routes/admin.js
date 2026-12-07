@@ -129,6 +129,18 @@ const refreshLimiter = rateLimit({
   },
 });
 
+// Rate limiter for manual Discord webhook test triggers: max 6 per minute per IP
+const discordTestLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 6,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'TOO_MANY_REQUESTS',
+    message: 'Too many Discord test requests. Please wait a minute before trying again.',
+  },
+});
+
 // ------------------------------------------------------------------------------
 // POST /api/admin/refresh
 // ------------------------------------------------------------------------------
@@ -1344,7 +1356,7 @@ router.delete('/trackers/:id/discord', async (req, res) => {
 });
 
 // ── POST /api/admin/trackers/:id/discord/test ─────────────────────────────────
-router.post('/trackers/:id/discord/test', async (req, res) => {
+router.post('/trackers/:id/discord/test', discordTestLimiter, async (req, res) => {
   const { id: trackerId } = req.params;
   const adminId = req.user.id;
   if (!isValidUUID(trackerId)) {
@@ -1365,7 +1377,11 @@ router.post('/trackers/:id/discord/test', async (req, res) => {
     }
 
     plainUrl = decryptWebhookUrl(rows[0].webhook_url_enc);
-    const sendRes = await postDiscordWebhook(plainUrl, { content: 'Test message from DSA Vault' });
+    const sendRes = await postDiscordWebhook(
+      plainUrl,
+      { content: 'Test message from DSA Vault' },
+      { maxRetries: 3, baseBackoffMs: 1000, maxRetryWaitMs: 30000 }
+    );
 
     if (!sendRes.ok) {
       if (sendRes.disableConfig) {
@@ -1378,8 +1394,20 @@ router.post('/trackers/:id/discord/test', async (req, res) => {
       await writeAuditLog(adminId, 'test_tracker_discord', trackerId, {
         ok: false,
         status: sendRes.status,
+        rateLimited: Boolean(sendRes.rateLimited),
         disabled: Boolean(sendRes.disableConfig),
       });
+      if (sendRes.rateLimited) {
+        if (sendRes.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(sendRes.retryAfterSeconds));
+        }
+        return res.status(429).json({
+          error: 'DISCORD_RATE_LIMITED',
+          message: safeErr,
+          retryAfterSeconds: sendRes.retryAfterSeconds || 5,
+          disabled: false,
+        });
+      }
       return res.status(502).json({
         error: 'DISCORD_DELIVERY_FAILED',
         message: safeErr,
