@@ -100,12 +100,16 @@ export function InlineSubmitBar({ trackerId, assignment, defaultRevise = true, o
         );
         setSolutionUrl('');
         const nextDate = res?.nextRevisionAt;
+        const scheduleReason = res?.scheduleReason;
         onSuccess?.({
           isEdit: false,
           nextRevisionAt: nextDate,
+          scheduleReason: scheduleReason || null,
           libraryCreated: Boolean(res?.libraryCreated),
           message: nextDate
-            ? `Submitted! Next review scheduled for ${nextDate}.`
+            ? scheduleReason
+              ? `Submitted! Next review scheduled for ${nextDate} (${scheduleReason}).`
+              : `Submitted! Next review scheduled for ${nextDate}.`
             : res?.revisionStatus === 'retired'
               ? 'Submitted! Saved to your library (not added to revisions).'
               : 'Submitted successfully!',

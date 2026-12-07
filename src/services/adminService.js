@@ -95,6 +95,19 @@ export const adminService = {
     }),
   previewDigest: (userId) => adminApi(`/admin/notify/preview/${userId}`),
 
+  // Tracker Discord webhook integration
+  getTrackerDiscord: (id) => adminApi(`/admin/trackers/${id}/discord`),
+  updateTrackerDiscord: (id, data) =>
+    adminApi(`/admin/trackers/${id}/discord`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteTrackerDiscord: (id) =>
+    adminApi(`/admin/trackers/${id}/discord`, { method: 'DELETE' }),
+  testTrackerDiscord: (id) =>
+    adminApi(`/admin/trackers/${id}/discord/test`, { method: 'POST' }),
+  previewTrackerDiscord: (id) => adminApi(`/admin/trackers/${id}/discord/preview`),
+
   // Audit log
   getAudit: (trackerId = null, limit = 50) => {
     const params = new URLSearchParams();

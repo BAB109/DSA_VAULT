@@ -10,6 +10,7 @@ import {
   upsertUserNotificationPrefs,
   validateTimeHHMM,
 } from '../services/notifications.js';
+import { isValidDiscordUserId } from '../services/discord.js';
 
 const router = express.Router();
 
@@ -63,6 +64,9 @@ router.post('/internal/notify/run', cronRunLimiter, async (req, res) => {
       eveningSent: counts.eveningSent,
       skipped: counts.skipped,
       errors: counts.errors,
+      discordSent: counts.discordSent ?? 0,
+      discordSkipped: counts.discordSkipped ?? 0,
+      discordErrors: counts.discordErrors ?? 0,
     });
   } catch (err) {
     return res.status(500).json({ error: 'SERVER_ERROR', message: 'Notification run failed.' });
@@ -268,6 +272,78 @@ router.put('/notification-prefs', authenticateToken, async (req, res) => {
       muteUntil: normalizedMuteUntil,
     });
     return res.json(updated);
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// GET /api/discord-prefs - Get authenticated user's own Discord mention prefs
+// ------------------------------------------------------------------------------
+router.get('/discord-prefs', authenticateToken, async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT discord_user_id, mention_me FROM user_discord WHERE user_id = $1',
+      [req.user.id]
+    );
+    const row = rows[0];
+    return res.json({
+      discordUserId: row?.discord_user_id || null,
+      mentionMe: Boolean(row?.mention_me ?? false),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ------------------------------------------------------------------------------
+// PUT /api/discord-prefs - Update authenticated user's own Discord mention prefs
+// ------------------------------------------------------------------------------
+router.put('/discord-prefs', authenticateToken, async (req, res) => {
+  const { discordUserId, mentionMe } = req.body || {};
+
+  if (mentionMe !== undefined && typeof mentionMe !== 'boolean') {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'mentionMe must be a boolean.' });
+  }
+
+  let normalizedId;
+  if (discordUserId !== undefined) {
+    if (discordUserId === null || (typeof discordUserId === 'string' && discordUserId.trim() === '')) {
+      normalizedId = null;
+    } else if (typeof discordUserId === 'string' && isValidDiscordUserId(discordUserId)) {
+      normalizedId = discordUserId.trim();
+    } else {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'discordUserId must be a 17-20 digit Discord user ID or null.',
+      });
+    }
+  }
+
+  try {
+    const { rows: existingRows } = await pool.query(
+      'SELECT discord_user_id, mention_me FROM user_discord WHERE user_id = $1',
+      [req.user.id]
+    );
+    const cur = existingRows[0];
+    const nextId = normalizedId !== undefined ? normalizedId : (cur?.discord_user_id || null);
+    const nextMention = mentionMe !== undefined ? mentionMe : Boolean(cur?.mention_me ?? false);
+
+    const { rows } = await pool.query(
+      `INSERT INTO user_discord (user_id, discord_user_id, mention_me, updated_at)
+       VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+       ON CONFLICT (user_id) DO UPDATE SET
+         discord_user_id = EXCLUDED.discord_user_id,
+         mention_me = EXCLUDED.mention_me,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING discord_user_id, mention_me`,
+      [req.user.id, nextId, nextMention]
+    );
+
+    return res.json({
+      discordUserId: rows[0].discord_user_id || null,
+      mentionMe: Boolean(rows[0].mention_me),
+    });
   } catch (err) {
     return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   }

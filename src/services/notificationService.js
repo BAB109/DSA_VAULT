@@ -36,4 +36,12 @@ export const notificationService = {
       method: 'PUT',
       body: JSON.stringify(prefs),
     }),
+
+  getDiscordPrefs: () => apiClient('/discord-prefs', { method: 'GET' }),
+
+  updateDiscordPrefs: (prefs) =>
+    apiClient('/discord-prefs', {
+      method: 'PUT',
+      body: JSON.stringify(prefs),
+    }),
 };

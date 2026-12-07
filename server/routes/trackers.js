@@ -19,6 +19,7 @@ import {
   getStartStage,
   intervalForStage,
 } from '../services/revisionProfile.js';
+import { resolveCappedFirstRevisionDate } from '../services/trackerBackfillService.js';
 import {
   fetchTrackerJoinRequests,
   decideTrackerJoinRequest,
@@ -1339,6 +1340,17 @@ router.post(
         });
       }
 
+      // Compute is_catchup inside transaction from latest effectiveStart(member)
+      const memEffRes = await client.query(
+        `SELECT to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF(t.timezone, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start
+         FROM tracker_members m
+         JOIN trackers t ON t.id = m.tracker_id
+         WHERE m.tracker_id = $1 AND m.user_id = $2`,
+        [trackerId, userId]
+      );
+      const currentEffectiveStart = memEffRes.rows[0]?.effective_start || req.membership.effective_start;
+      const isCatchup = Boolean(currentEffectiveStart && assignment.assign_date_str < currentEffectiveStart);
+
       // Query existing problem row for this user and catalog problem
       let probRes = await client.query(
         'SELECT * FROM problems WHERE user_id = $1 AND catalog_id = $2 FOR UPDATE',
@@ -1347,6 +1359,7 @@ router.post(
 
       let problemId;
       let nextRevisionAt = null;
+      let scheduleReason = null;
       let revisionStatus = 'active';
       let libraryCreated = false;
       const submissionTimestamp = new Date();
@@ -1357,9 +1370,19 @@ router.post(
         // (or retired/opted_out if revise is false), keeping solving_status 'Not Rated'.
         const difficulty = assignment.difficulty || 'Medium';
         const startStage = getStartStage(difficulty);
-        const computedNextRevAt = shouldRevise
+        let computedNextRevAt = shouldRevise
           ? addDays(solvedDate, intervalForStage(startStage, userIntervals))
           : null;
+        if (shouldRevise && isCatchup && computedNextRevAt) {
+          const capped = await resolveCappedFirstRevisionDate(client, {
+            userId,
+            baseDate: computedNextRevAt,
+            dailyGoal: userIntervals.dailyRevisionGoal,
+            maxAheadDays: 14,
+          });
+          computedNextRevAt = capped.scheduledDate;
+          scheduleReason = capped.reason;
+        }
         const computedRevStatus = shouldRevise ? 'active' : 'retired';
         const computedRetiredReason = shouldRevise ? null : 'opted_out';
 
@@ -1428,6 +1451,16 @@ router.post(
           const diff = existingProb.difficulty || assignment.difficulty || 'Medium';
           const startStage = getStartStage(diff);
           nextRevisionAt = addDays(solvedDate, intervalForStage(startStage, userIntervals));
+          if (isCatchup) {
+            const capped = await resolveCappedFirstRevisionDate(client, {
+              userId,
+              baseDate: nextRevisionAt,
+              dailyGoal: userIntervals.dailyRevisionGoal,
+              maxAheadDays: 14,
+            });
+            nextRevisionAt = capped.scheduledDate;
+            scheduleReason = capped.reason;
+          }
           revisionStatus = 'active';
           await client.query(
             `UPDATE problems
@@ -1442,17 +1475,6 @@ router.post(
           revisionStatus = existingRevStatus;
         }
       }
-
-      // Compute is_catchup inside transaction from latest effectiveStart(member)
-      const memEffRes = await client.query(
-        `SELECT to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF(t.timezone, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start
-         FROM tracker_members m
-         JOIN trackers t ON t.id = m.tracker_id
-         WHERE m.tracker_id = $1 AND m.user_id = $2`,
-        [trackerId, userId]
-      );
-      const currentEffectiveStart = memEffRes.rows[0]?.effective_start || req.membership.effective_start;
-      const isCatchup = Boolean(currentEffectiveStart && assignment.assign_date_str < currentEffectiveStart);
 
       // Record submission and link it to the problem row
       const subRes = await client.query(
@@ -1476,6 +1498,7 @@ router.post(
         isCatchup,
         libraryCreated,
         nextRevisionAt,
+        scheduleReason,
         revisionStatus,
       });
     } catch (err) {

@@ -19,7 +19,21 @@ import {
   createTrackerInvite,
   revokeTrackerInvite,
 } from '../services/trackerAdminShared.js';
-import { buildDigestPreview } from '../services/notifications.js';
+import {
+  buildDigestPreview,
+  buildTrackerDiscordPreview,
+  normalizeTimeValue,
+  validateTimeHHMM,
+} from '../services/notifications.js';
+import {
+  decryptWebhookUrl,
+  encryptWebhookUrl,
+  getWebhookLastFour,
+  isDiscordEncryptionConfigured,
+  postDiscordWebhook,
+  scrubDiscordSecrets,
+  validateDiscordWebhookUrl,
+} from '../services/discord.js';
 
 const router = express.Router();
 
@@ -1110,6 +1124,298 @@ router.get('/notify/preview/:userId', async (req, res) => {
     return res.status(200).json(preview);
   } catch (err) {
     return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ── GET /api/admin/trackers/:id/discord ───────────────────────────────────────
+router.get('/trackers/:id/discord', async (req, res) => {
+  const { id: trackerId } = req.params;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  try {
+    const { rows: tCheck } = await pool.query('SELECT id FROM trackers WHERE id = $1', [trackerId]);
+    if (tCheck.length === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+    }
+
+    const { rows } = await pool.query(
+      `SELECT webhook_url_enc, enabled, morning_time::text AS morning_time,
+              evening_time::text AS evening_time, show_progress, updated_at
+       FROM tracker_discord
+       WHERE tracker_id = $1`,
+      [trackerId]
+    );
+
+    const encryptionAvailable = isDiscordEncryptionConfigured();
+    if (rows.length === 0) {
+      return res.status(200).json({
+        configured: false,
+        lastFour: null,
+        enabled: false,
+        morningTime: '08:00',
+        eveningTime: null,
+        showProgress: false,
+        encryptionAvailable,
+      });
+    }
+
+    const row = rows[0];
+    let lastFour = '****';
+    if (encryptionAvailable) {
+      try {
+        const plain = decryptWebhookUrl(row.webhook_url_enc);
+        lastFour = getWebhookLastFour(plain);
+      } catch {
+        lastFour = '****';
+      }
+    }
+
+    return res.status(200).json({
+      configured: true,
+      lastFour,
+      enabled: Boolean(row.enabled),
+      morningTime: normalizeTimeValue(row.morning_time, '08:00'),
+      eveningTime: row.evening_time ? normalizeTimeValue(row.evening_time, null) : null,
+      showProgress: Boolean(row.show_progress),
+      encryptionAvailable,
+      updatedAt: row.updated_at,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: scrubDiscordSecrets(err.message) });
+  }
+});
+
+// ── PUT /api/admin/trackers/:id/discord ───────────────────────────────────────
+router.put('/trackers/:id/discord', async (req, res) => {
+  const { id: trackerId } = req.params;
+  const adminId = req.user.id;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  const { webhookUrl, enabled, morningTime, eveningTime, showProgress } = req.body || {};
+
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'enabled must be a boolean.' });
+  }
+  if (showProgress !== undefined && typeof showProgress !== 'boolean') {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'showProgress must be a boolean.' });
+  }
+  if (morningTime !== undefined && !validateTimeHHMM(morningTime)) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'morningTime must be a valid HH:MM (24-hour) string.' });
+  }
+  if (eveningTime !== undefined && eveningTime !== null && eveningTime !== '' && !validateTimeHHMM(eveningTime)) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'eveningTime must be null or a valid HH:MM (24-hour) string.' });
+  }
+
+  const hasNewWebhookInput = typeof webhookUrl === 'string' && webhookUrl.trim().length > 0;
+  let validatedUrl = null;
+  if (webhookUrl !== undefined && webhookUrl !== null && webhookUrl !== '') {
+    validatedUrl = validateDiscordWebhookUrl(webhookUrl);
+    if (!validatedUrl) {
+      return res.status(400).json({
+        error: 'INVALID_WEBHOOK_URL',
+        message: 'Webhook URL must be https://discord.com/api/webhooks/<id>/<token> (or discordapp.com) with no ports, userinfo, query strings, or extra paths.',
+      });
+    }
+  }
+
+  try {
+    const { rows: tCheck } = await pool.query('SELECT id FROM trackers WHERE id = $1', [trackerId]);
+    if (tCheck.length === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+    }
+
+    const { rows: existingRows } = await pool.query(
+      `SELECT webhook_url_enc, enabled, morning_time::text AS morning_time,
+              evening_time::text AS evening_time, show_progress
+       FROM tracker_discord
+       WHERE tracker_id = $1`,
+      [trackerId]
+    );
+    const cur = existingRows[0];
+
+    if (!cur && !hasNewWebhookInput) {
+      return res.status(400).json({
+        error: 'INVALID_WEBHOOK_URL',
+        message: 'A valid Discord webhook URL is required when configuring Discord for the first time.',
+      });
+    }
+
+    if (hasNewWebhookInput && !isDiscordEncryptionConfigured()) {
+      return res.status(503).json({
+        error: 'DISCORD_DISABLED',
+        message: 'NOTIFY_ENCRYPTION_KEY is not configured; Discord webhook cannot be stored.',
+      });
+    }
+
+    let nextEnc;
+    let lastFour = '****';
+    if (hasNewWebhookInput) {
+      nextEnc = encryptWebhookUrl(validatedUrl);
+      lastFour = getWebhookLastFour(validatedUrl);
+    } else {
+      nextEnc = cur.webhook_url_enc;
+      if (isDiscordEncryptionConfigured()) {
+        try {
+          lastFour = getWebhookLastFour(decryptWebhookUrl(nextEnc));
+        } catch {
+          lastFour = '****';
+        }
+      }
+    }
+
+    const nextEnabled = enabled !== undefined ? enabled : (cur ? Boolean(cur.enabled) : true);
+    const nextMorning = morningTime !== undefined
+      ? morningTime.trim()
+      : (cur ? normalizeTimeValue(cur.morning_time, '08:00') : '08:00');
+    const nextEvening = eveningTime !== undefined
+      ? (eveningTime === null || eveningTime === '' ? null : eveningTime.trim())
+      : (cur && cur.evening_time ? normalizeTimeValue(cur.evening_time, null) : null);
+    const nextShowProgress = showProgress !== undefined ? showProgress : (cur ? Boolean(cur.show_progress) : false);
+
+    const { rows: savedRows } = await pool.query(
+      `INSERT INTO tracker_discord (
+         tracker_id, webhook_url_enc, enabled, morning_time, evening_time, show_progress, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4::time, $5::time, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       ON CONFLICT (tracker_id) DO UPDATE SET
+         webhook_url_enc = EXCLUDED.webhook_url_enc,
+         enabled = EXCLUDED.enabled,
+         morning_time = EXCLUDED.morning_time,
+         evening_time = EXCLUDED.evening_time,
+         show_progress = EXCLUDED.show_progress,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING enabled, morning_time::text AS morning_time, evening_time::text AS evening_time, show_progress, updated_at`,
+      [trackerId, nextEnc, nextEnabled, nextMorning, nextEvening, nextShowProgress]
+    );
+
+    await writeAuditLog(adminId, 'update_tracker_discord', trackerId, {
+      configured: true,
+      webhookUpdated: Boolean(hasNewWebhookInput),
+      lastFour,
+      enabled: nextEnabled,
+      morningTime: nextMorning,
+      eveningTime: nextEvening,
+      showProgress: nextShowProgress,
+    });
+
+    const saved = savedRows[0];
+    return res.status(200).json({
+      configured: true,
+      lastFour,
+      enabled: Boolean(saved.enabled),
+      morningTime: normalizeTimeValue(saved.morning_time, '08:00'),
+      eveningTime: saved.evening_time ? normalizeTimeValue(saved.evening_time, null) : null,
+      showProgress: Boolean(saved.show_progress),
+      encryptionAvailable: isDiscordEncryptionConfigured(),
+      updatedAt: saved.updated_at,
+    });
+  } catch (err) {
+    return res.status(500).json({
+      error: 'SERVER_ERROR',
+      message: scrubDiscordSecrets(err.message, validatedUrl),
+    });
+  }
+});
+
+// ── DELETE /api/admin/trackers/:id/discord ────────────────────────────────────
+router.delete('/trackers/:id/discord', async (req, res) => {
+  const { id: trackerId } = req.params;
+  const adminId = req.user.id;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  try {
+    const { rows: tCheck } = await pool.query('SELECT id FROM trackers WHERE id = $1', [trackerId]);
+    if (tCheck.length === 0) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+    }
+
+    const { rowCount } = await pool.query('DELETE FROM tracker_discord WHERE tracker_id = $1', [trackerId]);
+    await writeAuditLog(adminId, 'delete_tracker_discord', trackerId, { removed: rowCount > 0 });
+
+    return res.status(200).json({ configured: false, removed: rowCount > 0 });
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: scrubDiscordSecrets(err.message) });
+  }
+});
+
+// ── POST /api/admin/trackers/:id/discord/test ─────────────────────────────────
+router.post('/trackers/:id/discord/test', async (req, res) => {
+  const { id: trackerId } = req.params;
+  const adminId = req.user.id;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  let plainUrl = null;
+  try {
+    const { rows } = await pool.query(
+      'SELECT webhook_url_enc FROM tracker_discord WHERE tracker_id = $1',
+      [trackerId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'DISCORD_NOT_CONFIGURED', message: 'Discord webhook is not configured for this tracker.' });
+    }
+    if (!isDiscordEncryptionConfigured()) {
+      return res.status(503).json({ error: 'DISCORD_DISABLED', message: 'NOTIFY_ENCRYPTION_KEY is not configured.' });
+    }
+
+    plainUrl = decryptWebhookUrl(rows[0].webhook_url_enc);
+    const sendRes = await postDiscordWebhook(plainUrl, { content: 'Test message from DSA Vault' });
+
+    if (!sendRes.ok) {
+      if (sendRes.disableConfig) {
+        await pool.query(
+          'UPDATE tracker_discord SET enabled = false, updated_at = CURRENT_TIMESTAMP WHERE tracker_id = $1',
+          [trackerId]
+        );
+      }
+      const safeErr = scrubDiscordSecrets(sendRes.error || 'Failed sending test Discord message.', plainUrl);
+      await writeAuditLog(adminId, 'test_tracker_discord', trackerId, {
+        ok: false,
+        status: sendRes.status,
+        disabled: Boolean(sendRes.disableConfig),
+      });
+      return res.status(502).json({
+        error: 'DISCORD_DELIVERY_FAILED',
+        message: safeErr,
+        disabled: Boolean(sendRes.disableConfig),
+      });
+    }
+
+    await writeAuditLog(adminId, 'test_tracker_discord', trackerId, { ok: true });
+    return res.status(200).json({ ok: true, message: 'Test message sent to Discord.' });
+  } catch (err) {
+    return res.status(500).json({
+      error: 'SERVER_ERROR',
+      message: scrubDiscordSecrets(err.message, plainUrl),
+    });
+  }
+});
+
+// ── GET /api/admin/trackers/:id/discord/preview ───────────────────────────────
+router.get('/trackers/:id/discord/preview', async (req, res) => {
+  const { id: trackerId } = req.params;
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+
+  try {
+    const isProduction = process.env.NODE_ENV === 'production';
+    const nowArg = !isProduction && req.query?.now ? new Date(String(req.query.now)) : new Date();
+    const effectiveNow = Number.isNaN(nowArg.getTime()) ? new Date() : nowArg;
+
+    const preview = await buildTrackerDiscordPreview(trackerId, effectiveNow);
+    if (!preview) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+    }
+    return res.status(200).json(preview);
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: scrubDiscordSecrets(err.message) });
   }
 });
 

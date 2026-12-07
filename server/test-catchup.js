@@ -10,9 +10,10 @@ import jwt from 'jsonwebtoken';
 import { pool } from '../db/pool.js';
 import app from './server.js';
 import { getTodayInTimezone } from './routes/trackers.js';
-import { addDays } from './utils/dates.js';
+import { addDays, dateInTz } from './utils/dates.js';
 import { getTodaySummary } from './services/todayService.js';
 import { buildDigestPayload, buildEveningPayload } from './services/notifications.js';
+import { formatShortMonthDay, pickCappedRevisionDate } from './services/trackerBackfillService.js';
 
 let server;
 let baseUrl;
@@ -475,7 +476,247 @@ async function runTests() {
     assert.strictEqual(capCatchupRes.data.catchup[0].assignDate, capStartDate);
     assert.strictEqual(capCatchupRes.data.catchup[99].assignDate, addDays(capStartDate, 99));
 
-    console.log('✅ All Catch-Up & counts_from tests passed!');
+    // -------------------------------------------------------------------------
+    // Test 6: Catch-up daily_revision_goal capping, Case b, normal submit & isolation
+    // -------------------------------------------------------------------------
+    const carol = await registerUser(`cu_car_${suffix}`);
+    cleanupUserIds.push(carol.id);
+    const carolUserTz = 'America/Los_Angeles';
+    const carolTrackerTz = 'Asia/Kolkata';
+    await pool.query(
+      `INSERT INTO user_settings (user_id, timezone, timezone_source, daily_revision_goal, interval_stage_1)
+       VALUES ($1, $2, 'user', 3, 1)
+       ON CONFLICT (user_id) DO UPDATE SET
+         timezone = EXCLUDED.timezone,
+         daily_revision_goal = EXCLUDED.daily_revision_goal,
+         interval_stage_1 = EXCLUDED.interval_stage_1`,
+      [carol.id, carolUserTz]
+    );
+
+    const carolTodayUser = getTodayInTimezone(carolUserTz);
+    const carolTodayTracker = getTodayInTimezone(carolTrackerTz);
+    const carolIdealDate = addDays(carolTodayUser, 1);
+
+    // Create tracker with 11 Medium assignments BEFORE carol's join date (catch-up) + 1 assignment TODAY (normal)
+    const spikeStartDate = addDays(carolTodayTracker, -11);
+    const spikeTrkRes = await pool.query(
+      `INSERT INTO trackers (name, public_code, timezone, per_day, start_date, created_by, status)
+       VALUES ($1, $2, $3, 1, $4::date, $5, 'active')
+       RETURNING id`,
+      [`Spike Room ${suffix}`, `SPK_${suffix.toUpperCase()}`, carolTrackerTz, spikeStartDate, admin.id]
+    );
+    const spikeTrackerId = spikeTrkRes.rows[0].id;
+    cleanupTrackerIds.push(spikeTrackerId);
+
+    // Use fresh Medium catalog problems (index 1 mod 3 or explicit inserts)
+    const spikeCatalogIds = [];
+    for (let i = 0; i < 12; i++) {
+      const catRes = await pool.query(
+        `INSERT INTO catalog_problems (lc_number, title, slug, difficulty, topic_tags)
+         VALUES ($1, $2, $3, 'Medium', ARRAY['Array'])
+         RETURNING id`,
+        [baseLc + 2000 + i, `Spike Medium ${i + 1} ${suffix}`, `spike-med-${baseLc + 2000 + i}-${suffix}`]
+      );
+      spikeCatalogIds.push(catRes.rows[0].id);
+      cleanupCatalogIds.push(catRes.rows[0].id);
+    }
+
+    const spikeAssignments = [];
+    for (let i = 0; i < 12; i++) {
+      const aDate = addDays(spikeStartDate, i); // 0..10 are < carolTodayTracker; 11 === carolTodayTracker
+      const aRes = await pool.query(
+        `INSERT INTO tracker_assignments (tracker_id, assign_date, catalog_id)
+         VALUES ($1, $2::date, $3)
+         RETURNING id, assign_date::text AS assign_date, catalog_id`,
+        [spikeTrackerId, aDate, spikeCatalogIds[i]]
+      );
+      spikeAssignments.push(aRes.rows[0]);
+    }
+
+    await pool.query(
+      `INSERT INTO tracker_members (tracker_id, user_id, joined_at) VALUES ($1, $2, CURRENT_TIMESTAMP)`,
+      [spikeTrackerId, carol.id]
+    );
+
+    // Seed existing load for Carol on carolIdealDate:
+    // - 1 active problem due on carolIdealDate (counts toward goal 3 -> 2 slots left)
+    // - 3 retired problems due on carolIdealDate (must be IGNORED)
+    // - 5 active problems for Alice due on carolIdealDate (other user's load must be IGNORED)
+    await pool.query(
+      `INSERT INTO problems (
+         user_id, title, platform, problem_url, difficulty, solving_status,
+         solved_at, source, confidence_level, next_revision_at, revision_status
+       ) VALUES
+         ($1, 'Existing Active Carol', 'LeetCode', 'https://leetcode.com/problems/existing-active-carol/', 'Medium', 'Not Rated', $2::date, 'manual', 1, $3::date, 'active'),
+         ($1, 'Retired Carol 1', 'LeetCode', 'https://leetcode.com/problems/retired-c-1/', 'Medium', 'Not Rated', $2::date, 'manual', 1, $3::date, 'retired'),
+         ($1, 'Retired Carol 2', 'LeetCode', 'https://leetcode.com/problems/retired-c-2/', 'Medium', 'Not Rated', $2::date, 'manual', 1, $3::date, 'retired'),
+         ($1, 'Retired Carol 3', 'LeetCode', 'https://leetcode.com/problems/retired-c-3/', 'Medium', 'Not Rated', $2::date, 'manual', 1, $3::date, 'retired')`,
+      [carol.id, carolTodayUser, carolIdealDate]
+    );
+    for (let j = 0; j < 5; j++) {
+      await pool.query(
+        `INSERT INTO problems (
+           user_id, title, platform, problem_url, difficulty, solving_status,
+           solved_at, source, confidence_level, next_revision_at, revision_status
+         ) VALUES ($1, $2, 'LeetCode', $3, 'Medium', 'Not Rated', $4::date, 'manual', 1, $5::date, 'active')`,
+        [alice.id, `Alice Load ${j}`, `https://leetcode.com/problems/alice-load-${j}-${suffix}/`, carolTodayUser, carolIdealDate]
+      );
+    }
+
+    // Submit 9 catch-up problems sequentially for Carol (daily_revision_goal = 3)
+    const scheduledDates = [];
+    const expectedIdealShort = formatShortMonthDay(carolIdealDate);
+    for (let i = 0; i < 9; i++) {
+      const subRes = await api(
+        `/trackers/${spikeTrackerId}/assignments/${spikeAssignments[i].id}/submit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ solutionUrl: `https://leetcode.com/submissions/detail/7700${i}/`, revise: true }),
+        },
+        carol.token
+      );
+      assert.strictEqual(subRes.status, 201);
+      assert.strictEqual(subRes.data.isCatchup, true);
+      assert.ok(subRes.data.nextRevisionAt >= carolIdealDate, 'Scheduled date must never be earlier than idealDate');
+      scheduledDates.push(subRes.data.nextRevisionAt);
+
+      if (i < 2) {
+        // First 2 fill remaining slots (2 & 3) on carolIdealDate
+        assert.strictEqual(subRes.data.nextRevisionAt, carolIdealDate);
+        assert.strictEqual(subRes.data.scheduleReason, null);
+      } else {
+        // Subsequent submissions overflow cleanly into +1, +2, +3 days
+        const expectedDayOffset = Math.floor((i - 2) / 3) + 1;
+        const expectedDate = addDays(carolIdealDate, expectedDayOffset);
+        assert.strictEqual(subRes.data.nextRevisionAt, expectedDate);
+        assert.strictEqual(
+          subRes.data.scheduleReason,
+          `moved from ${expectedIdealShort} to ${formatShortMonthDay(expectedDate)}: 3 reviews already due`
+        );
+      }
+    }
+
+    // Verify no day has > 3 active reviews for Carol across carolIdealDate..+14
+    const carolLoadCheck = await pool.query(
+      `SELECT to_char(next_revision_at, 'YYYY-MM-DD') AS rev_date, COUNT(*)::int AS cnt
+       FROM problems
+       WHERE user_id = $1 AND revision_status = 'active' AND next_revision_at IS NOT NULL
+       GROUP BY rev_date
+       ORDER BY rev_date ASC`,
+      [carol.id]
+    );
+    for (const row of carolLoadCheck.rows) {
+      assert.ok(row.cnt <= 3, `Carol day ${row.rev_date} exceeded goal=3 (got ${row.cnt})`);
+    }
+    assert.strictEqual(scheduledDates.filter((d) => d === carolIdealDate).length, 2);
+    assert.strictEqual(scheduledDates.filter((d) => d === addDays(carolIdealDate, 1)).length, 3);
+    assert.strictEqual(scheduledDates.filter((d) => d === addDays(carolIdealDate, 2)).length, 3);
+    assert.strictEqual(scheduledDates.filter((d) => d === addDays(carolIdealDate, 3)).length, 1);
+
+    // Case b: existing unscheduled tracker problem row (source='tracker', next_revision_at IS NULL) initialized by catch-up submit
+    await pool.query(
+      `INSERT INTO problems (
+         user_id, title, platform, problem_url, difficulty, solving_status,
+         solved_at, catalog_id, source, confidence_level, next_revision_at, revision_status
+       ) VALUES ($1, $2, 'LeetCode', $3, 'Medium', 'Not Rated', $4::date, $5, 'tracker', NULL, NULL, 'active')`,
+      [carol.id, `Spike Medium 10 ${suffix}`, `https://leetcode.com/problems/spike-med-${baseLc + 2009}-${suffix}/`, carolTodayUser, spikeCatalogIds[9]]
+    );
+    const caseBCatchupRes = await api(
+      `/trackers/${spikeTrackerId}/assignments/${spikeAssignments[9].id}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ solutionUrl: 'https://leetcode.com/submissions/detail/770099/', revise: true }),
+      },
+      carol.token
+    );
+    assert.strictEqual(caseBCatchupRes.status, 201);
+    assert.strictEqual(caseBCatchupRes.data.isCatchup, true);
+    assert.strictEqual(caseBCatchupRes.data.libraryCreated, false);
+    assert.strictEqual(caseBCatchupRes.data.nextRevisionAt, addDays(carolIdealDate, 3));
+    assert.strictEqual(
+      caseBCatchupRes.data.scheduleReason,
+      `moved from ${expectedIdealShort} to ${formatShortMonthDay(addDays(carolIdealDate, 3))}: 3 reviews already due`
+    );
+
+    // Normal submit today (spikeAssignments[11], assignDate === carolTodayTracker): NOT catch-up -> unaffected by cap!
+    const normalSubmitRes = await api(
+      `/trackers/${spikeTrackerId}/assignments/${spikeAssignments[11].id}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ solutionUrl: 'https://leetcode.com/submissions/detail/770111/', revise: true }),
+      },
+      carol.token
+    );
+    assert.strictEqual(normalSubmitRes.status, 201);
+    assert.strictEqual(normalSubmitRes.data.isCatchup, false);
+    assert.strictEqual(
+      normalSubmitRes.data.nextRevisionAt,
+      carolIdealDate,
+      'Normal submit must land on idealDate regardless of daily_revision_goal'
+    );
+    assert.strictEqual(normalSubmitRes.data.scheduleReason, null);
+
+    // -------------------------------------------------------------------------
+    // Test 7: 14-day horizon bound + 23:30 / 00:30 local boundary determinism
+    // -------------------------------------------------------------------------
+    const fullLoadMap = {};
+    for (let off = 0; off <= 14; off++) {
+      fullLoadMap[addDays('2026-12-09', off)] = 3;
+    }
+    const capped14 = pickCappedRevisionDate({
+      baseDate: '2026-12-09',
+      dayLoad: { ...fullLoadMap },
+      dailyGoal: 3,
+      maxAheadDays: 14,
+    });
+    assert.strictEqual(capped14.scheduledDate, addDays('2026-12-09', 14), 'Never pushes beyond 14 days ahead');
+    assert.ok(capped14.scheduledDate >= '2026-12-09', 'Never moves earlier than idealDate');
+    assert.strictEqual(capped14.reason, 'moved from Dec 9 to Dec 23: 3 reviews already due');
+
+    // Boundary instants: 23:30 local vs 00:30 local in Asia/Kolkata and America/Los_Angeles
+    const boundaryCases = [
+      {
+        label: 'Asia/Kolkata',
+        tz: 'Asia/Kolkata',
+        lateNightUtc: '2026-12-09T18:00:00Z', // 23:30 IST on Dec 9 -> ideal Dec 10 (full -> moves Dec 11)
+        earlyMorningUtc: '2026-12-09T19:00:00Z', // 00:30 IST on Dec 10 -> ideal Dec 11 (free -> stays Dec 11)
+      },
+      {
+        label: 'America/Los_Angeles',
+        tz: 'America/Los_Angeles',
+        lateNightUtc: '2026-12-10T07:30:00Z', // 23:30 PST on Dec 9 -> ideal Dec 10 (full -> moves Dec 11)
+        earlyMorningUtc: '2026-12-10T08:30:00Z', // 00:30 PST on Dec 10 -> ideal Dec 11 (free -> stays Dec 11)
+      },
+    ];
+    for (const bc of boundaryCases) {
+      const solvedLate = dateInTz(new Date(bc.lateNightUtc), bc.tz);
+      const solvedEarly = dateInTz(new Date(bc.earlyMorningUtc), bc.tz);
+      assert.strictEqual(solvedLate, '2026-12-09', `${bc.label} 23:30 must resolve to Dec 9`);
+      assert.strictEqual(solvedEarly, '2026-12-10', `${bc.label} 00:30 must flip to Dec 10`);
+
+      const boundaryLoad = { '2026-12-10': 3 };
+      const latePick = pickCappedRevisionDate({
+        baseDate: addDays(solvedLate, 1),
+        dayLoad: { ...boundaryLoad },
+        dailyGoal: 3,
+        maxAheadDays: 14,
+      });
+      assert.strictEqual(latePick.scheduledDate, '2026-12-11');
+      assert.strictEqual(latePick.moved, true);
+      assert.strictEqual(latePick.reason, 'moved from Dec 10 to Dec 11: 3 reviews already due');
+
+      const earlyPick = pickCappedRevisionDate({
+        baseDate: addDays(solvedEarly, 1),
+        dayLoad: { ...boundaryLoad },
+        dailyGoal: 3,
+        maxAheadDays: 14,
+      });
+      assert.strictEqual(earlyPick.scheduledDate, '2026-12-11');
+      assert.strictEqual(earlyPick.moved, false);
+      assert.strictEqual(earlyPick.reason, null);
+    }
+
+    console.log('✅ All Catch-Up, daily_revision_goal Capping & counts_from tests passed!');
   } finally {
     if (cleanupTrackerIds.length > 0) {
       await pool.query('DELETE FROM trackers WHERE id = ANY($1)', [cleanupTrackerIds]).catch(() => {});

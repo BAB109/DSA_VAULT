@@ -25,6 +25,7 @@ import {
   Bell,
   Send,
   Eye,
+  MessageSquare,
 } from 'lucide-react';
 import { adminService } from '../services/adminService';
 import { useToast } from '../components/admin/AdminToast';
@@ -116,6 +117,29 @@ export default function AdminTrackerDetail() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
 
+  // Tracker Discord Webhook States
+  const [discordStatus, setDiscordStatus] = useState({
+    configured: false,
+    lastFour: null,
+    enabled: false,
+    morningTime: '08:00',
+    eveningTime: null,
+    showProgress: false,
+    encryptionAvailable: true,
+  });
+  const [discordForm, setDiscordForm] = useState({
+    webhookUrl: '', // write-only, never prefilled
+    enabled: true,
+    morningTime: '08:00',
+    eveningTime: '',
+    showProgress: false,
+  });
+  const [discordSaving, setDiscordSaving] = useState(false);
+  const [discordTesting, setDiscordTesting] = useState(false);
+  const [discordRemoving, setDiscordRemoving] = useState(false);
+  const [discordPreview, setDiscordPreview] = useState(null);
+  const [discordPreviewLoading, setDiscordPreviewLoading] = useState(false);
+
   // Activity / Audit Log Tab State
   const [auditLogs, setAuditLogs] = useState([]);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -203,6 +227,18 @@ export default function AdminTrackerDetail() {
         if (list.length > 0 && !previewUserId) {
           setPreviewUserId(list[0].userId || list[0].id || '');
         }
+      }).catch(() => {});
+
+      adminService.getTrackerDiscord(trackerId).then((d) => {
+        if (!d) return;
+        setDiscordStatus(d);
+        setDiscordForm({
+          webhookUrl: '', // write-only, never prefilled
+          enabled: d.configured ? Boolean(d.enabled) : true,
+          morningTime: d.morningTime || '08:00',
+          eveningTime: d.eveningTime || '',
+          showProgress: Boolean(d.showProgress),
+        });
       }).catch(() => {});
     }
   }, [activeTab, fetchAudit, fetchSubmissions, trackerId, previewUserId]);
@@ -447,6 +483,86 @@ export default function AdminTrackerDetail() {
       toastError(err.data?.message || err.message || 'Failed to send test notification.');
     } finally {
       setSendingTest(false);
+    }
+  };
+
+  // ── Tracker Discord Handlers ───────────────────────────────────────────────
+  const handleSaveDiscord = async (e) => {
+    e.preventDefault();
+    setDiscordSaving(true);
+    try {
+      const payload = {
+        enabled: Boolean(discordForm.enabled),
+        morningTime: discordForm.morningTime || '08:00',
+        eveningTime: discordForm.eveningTime ? discordForm.eveningTime.trim() : null,
+        showProgress: Boolean(discordForm.showProgress),
+      };
+      if (discordForm.webhookUrl.trim()) {
+        payload.webhookUrl = discordForm.webhookUrl.trim();
+      }
+      const updated = await adminService.updateTrackerDiscord(trackerId, payload);
+      setDiscordStatus(updated);
+      setDiscordForm({
+        webhookUrl: '',
+        enabled: Boolean(updated.enabled),
+        morningTime: updated.morningTime || '08:00',
+        eveningTime: updated.eveningTime || '',
+        showProgress: Boolean(updated.showProgress),
+      });
+      success('Discord webhook settings saved.');
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to save Discord settings.');
+    } finally {
+      setDiscordSaving(false);
+    }
+  };
+
+  const handleTestDiscord = async () => {
+    setDiscordTesting(true);
+    try {
+      const res = await adminService.testTrackerDiscord(trackerId);
+      success(res?.message || 'Test message sent to Discord.');
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to send Discord test message.');
+      if (err.data?.disabled) {
+        setDiscordStatus((prev) => ({ ...prev, enabled: false }));
+        setDiscordForm((prev) => ({ ...prev, enabled: false }));
+      }
+    } finally {
+      setDiscordTesting(false);
+    }
+  };
+
+  const handlePreviewDiscord = async () => {
+    setDiscordPreviewLoading(true);
+    try {
+      const res = await adminService.previewTrackerDiscord(trackerId);
+      setDiscordPreview(res);
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to load Discord preview.');
+    } finally {
+      setDiscordPreviewLoading(false);
+    }
+  };
+
+  const handleDeleteDiscord = async () => {
+    setDiscordRemoving(true);
+    try {
+      await adminService.deleteTrackerDiscord(trackerId);
+      setDiscordStatus((prev) => ({ ...prev, configured: false, lastFour: null, enabled: false }));
+      setDiscordForm({
+        webhookUrl: '',
+        enabled: true,
+        morningTime: '08:00',
+        eveningTime: '',
+        showProgress: false,
+      });
+      setDiscordPreview(null);
+      success('Discord webhook removed.');
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to remove Discord webhook.');
+    } finally {
+      setDiscordRemoving(false);
     }
   };
 
@@ -1266,6 +1382,192 @@ export default function AdminTrackerDetail() {
                   </div>
                 )}
               </div>
+            </CardBody>
+          </Card>
+
+          {/* Discord Channel Webhook */}
+          <Card>
+            <CardHeader
+              title={
+                <span className="flex flex-wrap items-center gap-2">
+                  <MessageSquare size={16} className="text-indigo-600" />
+                  <span>Discord Channel Webhook</span>
+                  {discordStatus.configured ? (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Configured (••••{discordStatus.lastFour || '****'})
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
+                      Not configured
+                    </span>
+                  )}
+                </span>
+              }
+              subtitle="Post daily room problems and optional evening check-ins to a Discord channel."
+            />
+            <CardBody className="p-6 space-y-5">
+              {!discordStatus.encryptionAvailable && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+                  <code>NOTIFY_ENCRYPTION_KEY</code> is not configured on the server; Discord webhook saving and delivery are disabled.
+                </div>
+              )}
+
+              <p className="text-xs text-gray-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <strong>How to create a webhook:</strong> Server Settings → Integrations → Webhooks → New Webhook → choose the channel → Copy Webhook URL.
+              </p>
+
+              <form onSubmit={handleSaveDiscord} className="space-y-4">
+                <div>
+                  <label htmlFor="discord-webhook-url" className="block text-xs font-semibold text-gray-700 mb-1">
+                    Webhook URL {discordStatus.configured ? '(write-only, leave blank to keep existing)' : '*'}
+                  </label>
+                  <input
+                    id="discord-webhook-url"
+                    type="password"
+                    autoComplete="off"
+                    value={discordForm.webhookUrl}
+                    onChange={(e) => setDiscordForm((p) => ({ ...p, webhookUrl: e.target.value }))}
+                    placeholder={
+                      discordStatus.configured
+                        ? `Configured (••••${discordStatus.lastFour || '****'}) — paste new URL to replace`
+                        : 'https://discord.com/api/webhooks/...'
+                    }
+                    className="w-full text-xs px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="discord-morning-time" className="block text-xs font-semibold text-gray-700 mb-1">
+                      Morning Post Time ({tracker?.timezone || 'tracker tz'})
+                    </label>
+                    <input
+                      id="discord-morning-time"
+                      type="time"
+                      value={discordForm.morningTime}
+                      onChange={(e) => setDiscordForm((p) => ({ ...p, morningTime: e.target.value }))}
+                      className="w-full text-xs px-3 py-2 border border-gray-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="discord-evening-time" className="block text-xs font-semibold text-gray-700">
+                        Evening Check-in Time (optional)
+                      </label>
+                      {discordForm.eveningTime && (
+                        <button
+                          type="button"
+                          onClick={() => setDiscordForm((p) => ({ ...p, eveningTime: '' }))}
+                          className="text-[11px] text-indigo-600 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="discord-evening-time"
+                      type="time"
+                      value={discordForm.eveningTime}
+                      onChange={(e) => setDiscordForm((p) => ({ ...p, eveningTime: e.target.value }))}
+                      className="w-full text-xs px-3 py-2 border border-gray-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="p-3 bg-gray-50 border border-gray-200 rounded-xl flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(discordForm.enabled)}
+                      onChange={(e) => setDiscordForm((p) => ({ ...p, enabled: e.target.checked }))}
+                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300"
+                    />
+                    <span className="text-xs text-gray-800">
+                      <span className="font-semibold block">Enabled</span>
+                      Post daily room messages to this Discord webhook.
+                    </span>
+                  </label>
+
+                  <label className="p-3 bg-gray-50 border border-gray-200 rounded-xl flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(discordForm.showProgress)}
+                      onChange={(e) => setDiscordForm((p) => ({ ...p, showProgress: e.target.checked }))}
+                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300"
+                    />
+                    <span className="text-xs text-gray-800">
+                      <span className="font-semibold block">Show progress count</span>
+                      Include aggregate count only (e.g. &ldquo;5 of 7 submitted&rdquo;) in evening check-ins; never lists names.
+                    </span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTestDiscord}
+                      disabled={!discordStatus.configured || discordTesting || !discordStatus.encryptionAvailable}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-xl transition disabled:opacity-50"
+                    >
+                      <Send size={13} />
+                      <span>{discordTesting ? 'Sending...' : 'Send test message'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handlePreviewDiscord}
+                      disabled={discordPreviewLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition disabled:opacity-50"
+                    >
+                      <Eye size={13} />
+                      <span>{discordPreviewLoading ? 'Loading...' : 'Preview'}</span>
+                    </button>
+
+                    {discordStatus.configured && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteDiscord}
+                        disabled={discordRemoving}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition disabled:opacity-50"
+                      >
+                        <Trash2 size={13} />
+                        <span>{discordRemoving ? 'Removing...' : 'Remove'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={discordSaving}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl transition shadow-xs disabled:opacity-50"
+                  >
+                    {discordSaving ? 'Saving...' : 'Save Discord Settings'}
+                  </button>
+                </div>
+              </form>
+
+              {discordPreview && (
+                <div className="p-4 bg-gray-50 border border-gray-200 rounded-xl space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-gray-600">
+                    <span>Timezone: <strong className="font-mono text-gray-800">{discordPreview.timezone}</strong></span>
+                    <span>•</span>
+                    <span>Local: <strong className="font-mono text-gray-800">{discordPreview.localDate} {discordPreview.localTime}</strong></span>
+                    <span>•</span>
+                    <span>In morning window: <strong>{discordPreview.inMorningWindow ? 'Yes' : 'No'}</strong></span>
+                    <span>•</span>
+                    <span>Would post now: <strong>{discordPreview.wouldPostMorning ? 'Yes' : 'No'}</strong></span>
+                  </div>
+                  {discordPreview.message ? (
+                    <pre className="p-3 bg-white border border-gray-200 rounded-lg text-xs text-gray-800 whitespace-pre-wrap font-sans">
+                      {discordPreview.message}
+                    </pre>
+                  ) : (
+                    <p className="text-gray-400 italic">No assignments scheduled for today in {discordPreview.timezone}.</p>
+                  )}
+                </div>
+              )}
             </CardBody>
           </Card>
 

@@ -17,6 +17,97 @@ import { addDays, isValidTimezone, todayInTz } from '../utils/dates.js';
 import { DEFAULT_INTERVALS } from './scheduler.js';
 import { getStartStage, intervalForStage } from './revisionProfile.js';
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Formats a 'YYYY-MM-DD' calendar date as 'Mon D' (e.g. 'Dec 9') deterministically
+ * without host-timezone conversion.
+ *
+ * @param {string} dateStr - 'YYYY-MM-DD'
+ * @returns {string}
+ */
+export function formatShortMonthDay(dateStr) {
+  const [, mStr, dStr] = String(dateStr).slice(0, 10).split('-');
+  const m = parseInt(mStr, 10);
+  const d = parseInt(dStr, 10);
+  return `${SHORT_MONTHS[m - 1] || mStr} ${d}`;
+}
+
+/**
+ * Loads counts of a user's active scheduled reviews per calendar date >= fromDate.
+ * Only active (non-retired) problems belonging to `userId` are counted.
+ *
+ * @param {import('pg').PoolClient|import('pg').Pool} client
+ * @param {string} userId
+ * @param {string} fromDate - 'YYYY-MM-DD'
+ * @returns {Promise<Record<string, number>>}
+ */
+export async function loadDailyRevisionLoad(client, userId, fromDate) {
+  const { rows: loadRows } = await client.query(
+    `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as rev_date, COUNT(*)::int as cnt
+     FROM problems
+     WHERE user_id = $1
+       AND revision_status = 'active'
+       AND next_revision_at IS NOT NULL
+       AND next_revision_at >= $2::date
+     GROUP BY rev_date`,
+    [userId, fromDate]
+  );
+  const dayLoad = {};
+  for (const lr of loadRows) {
+    dayLoad[lr.rev_date] = lr.cnt;
+  }
+  return dayLoad;
+}
+
+/**
+ * Finds the first date >= `baseDate` (up to `maxAheadDays` ahead) whose active review load
+ * in `dayLoad` is below `dailyGoal`, increments `dayLoad[scheduledDate]`, and builds a short
+ * explanation reason when moved. Never moves earlier than `baseDate`.
+ *
+ * @param {{ baseDate: string, dayLoad: Record<string, number>, dailyGoal: number, maxAheadDays?: number }} params
+ * @returns {{ scheduledDate: string, idealDate: string, moved: boolean, dueOnIdeal: number, reason: string | null }}
+ */
+export function pickCappedRevisionDate({ baseDate, dayLoad, dailyGoal, maxAheadDays = Infinity }) {
+  const safeGoal = Math.max(1, parseInt(dailyGoal, 10) || 2);
+  const dueOnIdeal = dayLoad[baseDate] || 0;
+  let candidateDate = baseDate;
+  let offset = 0;
+
+  while ((dayLoad[candidateDate] || 0) >= safeGoal && offset < maxAheadDays) {
+    offset++;
+    candidateDate = addDays(baseDate, offset);
+  }
+
+  dayLoad[candidateDate] = (dayLoad[candidateDate] || 0) + 1;
+  const moved = candidateDate !== baseDate;
+  const reason = moved
+    ? `moved from ${formatShortMonthDay(baseDate)} to ${formatShortMonthDay(candidateDate)}: ${dueOnIdeal} ${dueOnIdeal === 1 ? 'review' : 'reviews'} already due`
+    : null;
+
+  return {
+    scheduledDate: candidateDate,
+    idealDate: baseDate,
+    moved,
+    dueOnIdeal,
+    reason,
+  };
+}
+
+/**
+ * DB-backed helper for transactional callers (e.g. catch-up submit):
+ * acquires a per-user advisory xact lock, loads the user's active review load from `baseDate`,
+ * and picks the capped review date (up to `maxAheadDays` ahead, default 14).
+ *
+ * @param {import('pg').PoolClient} client
+ * @param {{ userId: string, baseDate: string, dailyGoal: number, maxAheadDays?: number }} params
+ */
+export async function resolveCappedFirstRevisionDate(client, { userId, baseDate, dailyGoal, maxAheadDays = 14 }) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text))', [userId]);
+  const dayLoad = await loadDailyRevisionLoad(client, userId, baseDate);
+  return pickCappedRevisionDate({ baseDate, dayLoad, dailyGoal, maxAheadDays });
+}
+
 /**
  * Run idempotent backfill for all users (or an optionally scoped userId).
  *
@@ -73,20 +164,7 @@ export async function backfillTrackerRevisions(dbPool = defaultPool, options = {
       ];
 
       // Fetch current scheduled counts per date >= userToday
-      const { rows: loadRows } = await client.query(
-        `SELECT to_char(next_revision_at, 'YYYY-MM-DD') as rev_date, COUNT(*)::int as cnt
-         FROM problems
-         WHERE user_id = $1
-           AND revision_status = 'active'
-           AND next_revision_at IS NOT NULL
-           AND next_revision_at >= $2::date
-         GROUP BY rev_date`,
-        [userId, userToday]
-      );
-      const dayLoad = {};
-      for (const lr of loadRows) {
-        dayLoad[lr.rev_date] = lr.cnt;
-      }
+      const dayLoad = await loadDailyRevisionLoad(client, userId, userToday);
 
       // Fetch the user's unscheduled tracker rows in deterministic order
       const { rows: pendingRows } = await client.query(
@@ -105,13 +183,13 @@ export async function backfillTrackerRevisions(dbPool = defaultPool, options = {
       for (const prob of pendingRows) {
         const startStage = getStartStage(prob.difficulty);
         const daysOffset = intervalForStage(startStage, userIntervals);
-        let candidateDate = addDays(userToday, daysOffset);
-
-        while ((dayLoad[candidateDate] || 0) >= dailyGoal) {
-          candidateDate = addDays(candidateDate, 1);
-        }
-
-        dayLoad[candidateDate] = (dayLoad[candidateDate] || 0) + 1;
+        const idealDate = addDays(userToday, daysOffset);
+        const { scheduledDate } = pickCappedRevisionDate({
+          baseDate: idealDate,
+          dayLoad,
+          dailyGoal,
+          maxAheadDays: Infinity,
+        });
 
         await client.query(
           `UPDATE problems
@@ -119,7 +197,7 @@ export async function backfillTrackerRevisions(dbPool = defaultPool, options = {
                next_revision_at = $2,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $3`,
-          [startStage, candidateDate, prob.id]
+          [startStage, scheduledDate, prob.id]
         );
         updatedForUser++;
       }

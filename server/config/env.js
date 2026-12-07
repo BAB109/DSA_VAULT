@@ -110,6 +110,55 @@ export function validateAdminEnv(env = process.env, isProduction = (env.NODE_ENV
 }
 
 /**
+ * Parses and validates NOTIFY_ENCRYPTION_KEY (must be 32 bytes base64-encoded).
+ * Returns the 32-byte Buffer if valid, or null otherwise.
+ */
+export function parseNotifyEncryptionKey(rawKey) {
+  if (!rawKey || typeof rawKey !== 'string') return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) {
+    return null;
+  }
+  const buf = Buffer.from(trimmed, 'base64');
+  if (buf.length !== 32) {
+    return null;
+  }
+  return buf;
+}
+
+/**
+ * Validates NOTIFY_ENCRYPTION_KEY for production/development startup.
+ * Can be called standalone for unit testing validation logic.
+ */
+export function validateNotifyEncryptionEnv(env = process.env, isProduction = (env.NODE_ENV === 'production')) {
+  const raw = env.NOTIFY_ENCRYPTION_KEY;
+  const errors = [];
+  const warnings = [];
+  const keyBuf = parseNotifyEncryptionKey(raw);
+
+  if (!raw || !String(raw).trim()) {
+    if (isProduction) {
+      errors.push('NOTIFY_ENCRYPTION_KEY (32-byte base64) is required in production.');
+    } else {
+      warnings.push('NOTIFY_ENCRYPTION_KEY is not set; Discord features are disabled in development.');
+    }
+  } else if (!keyBuf) {
+    if (isProduction) {
+      errors.push('NOTIFY_ENCRYPTION_KEY must decode to exactly 32 bytes (valid base64) in production.');
+    } else {
+      warnings.push('NOTIFY_ENCRYPTION_KEY is invalid (expected 32-byte base64); Discord features are disabled.');
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    isConfigured: Boolean(keyBuf),
+  };
+}
+
+/**
  * Validates and normalizes environment variables for DSA Vault.
  * Exits or logs warnings if required variables are missing or unsafe in production.
  */
@@ -154,6 +203,15 @@ export function validateEnv() {
     errors.push('CRON_SECRET must be at least 32 characters long in production.');
   } else if (!isProduction && cronSecret && cronSecret.length < 32) {
     warnings.push('CRON_SECRET is shorter than 32 characters; use at least 32 characters in production.');
+  }
+
+  // 3b. NOTIFY_ENCRYPTION_KEY Validation (Discord webhooks)
+  const notifyKeyValidation = validateNotifyEncryptionEnv(process.env, isProduction);
+  if (notifyKeyValidation.errors.length > 0) {
+    errors.push(...notifyKeyValidation.errors);
+  }
+  if (notifyKeyValidation.warnings.length > 0) {
+    warnings.push(...notifyKeyValidation.warnings);
   }
 
   // 4. Database Configuration

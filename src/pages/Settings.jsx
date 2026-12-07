@@ -5,7 +5,7 @@ import { notificationService } from '../services/notificationService';
 import { LoadingState, ErrorState } from '../components/States';
 import { Card, CardHeader, CardBody } from '../components/Card';
 import { Input, Button } from '../components/FormControls';
-import { Sliders, Calendar, Target, CheckCircle2, Bell, VolumeX } from 'lucide-react';
+import { Sliders, Calendar, Target, CheckCircle2, Bell, VolumeX, MessageSquare } from 'lucide-react';
 
 function SaveBanner({ visible }) {
   if (!visible) return null;
@@ -27,6 +27,10 @@ export default function Settings() {
     includeRevisions: true,
     muteUntil: null,
   });
+  const [discordPrefs, setDiscordPrefs] = useState({
+    discordUserId: '',
+    mentionMe: false,
+  });
   const [muting, setMuting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -39,10 +43,17 @@ export default function Settings() {
     Promise.all([
       settingsService.get(),
       notificationService.getPrefs().catch(() => null),
+      notificationService.getDiscordPrefs().catch(() => null),
     ])
-      .then(([s, np]) => {
+      .then(([s, np, dp]) => {
         setSettings(s);
         if (np) setNotifPrefs(np);
+        if (dp) {
+          setDiscordPrefs({
+            discordUserId: dp.discordUserId || '',
+            mentionMe: Boolean(dp.mentionMe),
+          });
+        }
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
@@ -63,6 +74,10 @@ export default function Settings() {
       await Promise.all([
         settingsService.update(settings),
         notificationService.updatePrefs(notifPrefs),
+        notificationService.updateDiscordPrefs({
+          discordUserId: discordPrefs.discordUserId?.trim() || null,
+          mentionMe: Boolean(discordPrefs.mentionMe),
+        }),
       ]);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
@@ -481,6 +496,53 @@ export default function Settings() {
               </Button>
             </div>
           </div>
+        </CardBody>
+      </Card>
+
+      {/* ── Discord Mentions ─────────────────────────────────────────────────── */}
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2">
+              <MessageSquare size={18} className="text-indigo-600" />
+              Discord
+            </span>
+          }
+          subtitle="Opt in to evening check-in pings when you still have an unsubmitted room problem."
+        />
+        <CardBody className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="user-discord-id" className="block text-sm font-medium text-gray-900">
+              Discord User ID
+            </label>
+            <input
+              id="user-discord-id"
+              type="text"
+              inputMode="numeric"
+              value={discordPrefs.discordUserId}
+              onChange={(e) => setDiscordPrefs((p) => ({ ...p, discordUserId: e.target.value }))}
+              placeholder="e.g. 123456789012345678"
+              className="w-full sm:max-w-xs px-3 py-2 text-sm font-mono bg-white border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <p className="text-xs text-gray-500">
+              How to find it: Discord Settings → Advanced → Developer Mode, then right-click your profile → Copy User ID.
+            </p>
+          </div>
+
+          <label className="flex items-start justify-between gap-4 p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-gray-900">Mention me</p>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Ping my Discord account in evening room check-ins only when I still have an unsubmitted problem today.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(discordPrefs.mentionMe)}
+              onChange={(e) => setDiscordPrefs((p) => ({ ...p, mentionMe: e.target.checked }))}
+              className="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+            />
+          </label>
         </CardBody>
       </Card>
 

@@ -13,6 +13,16 @@ import { generateAssignments } from '../routes/trackers.js';
 import { getTodaySummary } from './todayService.js';
 import { dateInTz, timeInTz, isValidTimezone } from '../utils/dates.js';
 import { logger } from '../logger.js';
+import {
+  buildBoundedDiscordLines,
+  decryptWebhookUrl,
+  isDiscordEncryptionConfigured,
+  isValidDiscordUserId,
+  postDiscordWebhook,
+  sanitizeDiscordText,
+  scrubDiscordSecrets,
+  truncateDiscordText,
+} from './discord.js';
 
 export const DEFAULT_NOTIFICATION_PREFS = Object.freeze({
   inApp: true,
@@ -339,14 +349,399 @@ async function deliverIdempotently({ user, payload, localDate, channel, deliverF
   }
 }
 
+export { normalizeTimeValue };
+
+/**
+ * Builds the morning Discord room message for a tracker on `localDate`.
+ * Returns null if there are no assignments on `localDate`.
+ * Never includes reviews, solution links, rankings, or member names.
+ */
+export async function buildTrackerDiscordMorningPayload(tracker, localDate, db = pool) {
+  const { rows: todayAssignments } = await db.query(
+    `SELECT a.id AS assignment_id, c.lc_number, c.title, c.slug
+     FROM tracker_assignments a
+     JOIN catalog_problems c ON c.id = a.catalog_id
+     LEFT JOIN tracker_sheet_items tsi ON tsi.tracker_id = a.tracker_id AND tsi.catalog_id = c.id
+     WHERE a.tracker_id = $1 AND a.assign_date = $2::date
+     ORDER BY COALESCE(tsi.position, 2147483647) ASC, a.id ASC`,
+    [tracker.id, localDate]
+  );
+
+  if (todayAssignments.length === 0) {
+    return null;
+  }
+
+  const { rows: dayRows } = await db.query(
+    `SELECT COUNT(DISTINCT assign_date)::int AS day_number
+     FROM tracker_assignments
+     WHERE tracker_id = $1 AND assign_date <= $2::date`,
+    [tracker.id, localDate]
+  );
+  const dayNumber = dayRows[0]?.day_number || 1;
+
+  const safeRoomName = sanitizeDiscordText(tracker.name);
+  const header = `${safeRoomName}, Day ${dayNumber}: today's problems`;
+  const lines = todayAssignments.map(
+    (a, idx) => `${idx + 1}. #${a.lc_number} ${sanitizeDiscordText(a.title)} — https://leetcode.com/problems/${a.slug}/`
+  );
+
+  return {
+    content: buildBoundedDiscordLines([header], lines, [], 1990),
+    allowedMentionsUsers: [],
+  };
+}
+
+/**
+ * Builds the optional evening Discord room check-in for a tracker on `localDate`.
+ * Returns null if there are no assignments today or if every member has completed all of today's problems.
+ * Progress counts exclude catch-up assignments and catch-up submissions.
+ * Only mentions users with valid discord_user_id AND mention_me = true AND >= 1 unsubmitted today problem.
+ */
+export async function buildTrackerDiscordEveningPayload(tracker, discordCfg, localDate, db = pool) {
+  const { rows: todayAssignments } = await db.query(
+    `SELECT a.id AS assignment_id, a.assign_date::text AS assign_date
+     FROM tracker_assignments a
+     WHERE a.tracker_id = $1 AND a.assign_date = $2::date`,
+    [tracker.id, localDate]
+  );
+
+  if (todayAssignments.length === 0) {
+    return null;
+  }
+
+  const trackerTz = isValidTimezone(tracker.timezone) ? tracker.timezone.trim() : 'Asia/Kolkata';
+
+  const { rows: members } = await db.query(
+    `SELECT m.user_id,
+            to_char(COALESCE(m.counts_from, (m.joined_at AT TIME ZONE COALESCE(NULLIF($2, ''), 'Asia/Kolkata'))::date), 'YYYY-MM-DD') AS effective_start,
+            ud.discord_user_id,
+            COALESCE(ud.mention_me, false) AS mention_me
+     FROM tracker_members m
+     LEFT JOIN user_discord ud ON ud.user_id = m.user_id
+     WHERE m.tracker_id = $1`,
+    [tracker.id, trackerTz]
+  );
+
+  if (members.length === 0) {
+    return null;
+  }
+
+  const { rows: subs } = await db.query(
+    `SELECT s.user_id, s.assignment_id
+     FROM submissions s
+     JOIN tracker_assignments a ON a.id = s.assignment_id
+     WHERE a.tracker_id = $1
+       AND a.assign_date = $2::date
+       AND s.is_catchup = false`,
+    [tracker.id, localDate]
+  );
+
+  const submittedPairs = new Set(subs.map((s) => `${s.user_id}:${s.assignment_id}`));
+
+  let totalExpected = 0;
+  let submittedCount = 0;
+  let anyPendingMember = false;
+  const mentionIds = [];
+
+  for (const m of members) {
+    const expectedForMember = todayAssignments.filter((a) => a.assign_date >= m.effective_start);
+    if (expectedForMember.length === 0) continue;
+
+    totalExpected += expectedForMember.length;
+    const doneForMember = expectedForMember.filter((a) => submittedPairs.has(`${m.user_id}:${a.assignment_id}`)).length;
+    submittedCount += doneForMember;
+
+    if (doneForMember < expectedForMember.length) {
+      anyPendingMember = true;
+      if (m.mention_me && isValidDiscordUserId(m.discord_user_id)) {
+        mentionIds.push(m.discord_user_id.trim());
+      }
+    }
+  }
+
+  if (!anyPendingMember || totalExpected === 0) {
+    return null;
+  }
+
+  const uniqueMentionIds = [...new Set(mentionIds)];
+  const safeRoomName = sanitizeDiscordText(tracker.name);
+  const parts = [`${safeRoomName} — evening check-in`];
+  if (discordCfg?.show_progress) {
+    parts.push(`${submittedCount} of ${totalExpected} submitted`);
+  }
+  if (uniqueMentionIds.length > 0) {
+    parts.push(uniqueMentionIds.map((id) => `<@${id}>`).join(' '));
+  }
+  parts.push('A few quiet minutes before the day wraps up keeps the habit steady.');
+
+  return {
+    content: truncateDiscordText(parts.join('\n'), 1990),
+    allowedMentionsUsers: uniqueMentionIds,
+  };
+}
+
+/**
+ * Dry-run preview of the morning Discord message that would be posted right now.
+ * Runs generateAssignments inside a rolled-back transaction so zero DB writes or HTTP calls happen.
+ */
+export async function buildTrackerDiscordPreview(trackerId, now = new Date()) {
+  const instant = now instanceof Date ? now : new Date(now);
+  const { rows: tRows } = await pool.query(
+    `SELECT t.id, t.name, t.timezone, t.status, t.notifications_enabled,
+            td.enabled AS discord_enabled,
+            td.morning_time::text AS morning_time,
+            td.evening_time::text AS evening_time,
+            td.show_progress
+     FROM trackers t
+     LEFT JOIN tracker_discord td ON td.tracker_id = t.id
+     WHERE t.id = $1`,
+    [trackerId]
+  );
+
+  if (tRows.length === 0) return null;
+  const row = tRows[0];
+  const trackerTz = isValidTimezone(row.timezone) ? row.timezone.trim() : 'Asia/Kolkata';
+  const localDate = dateInTz(instant, trackerTz);
+  const localTime = timeInTz(instant, trackerTz);
+  const morningTime = normalizeTimeValue(row.morning_time, '08:00');
+  const inMorningWindow = isWithinThreeHourWindow(localTime, morningTime);
+
+  let morningPayload = null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await generateAssignments(trackerId, client, instant);
+    morningPayload = await buildTrackerDiscordMorningPayload(row, localDate, client);
+    await client.query('ROLLBACK');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  return {
+    trackerId: row.id,
+    timezone: trackerTz,
+    localDate,
+    localTime: localTime.hhmm,
+    configured: row.discord_enabled !== null && row.discord_enabled !== undefined,
+    enabled: Boolean(row.discord_enabled),
+    morningTime,
+    inMorningWindow,
+    wouldPostMorning: Boolean(
+      row.status === 'active' &&
+      row.notifications_enabled &&
+      row.discord_enabled &&
+      inMorningWindow &&
+      morningPayload
+    ),
+    message: morningPayload?.content || null,
+    payload: morningPayload || null,
+  };
+}
+
+async function deliverTrackerDiscordIdempotently({
+  trackerId,
+  kind,
+  localDate,
+  webhookUrlEnc,
+  payload,
+  fetchImpl,
+  sleepImpl,
+  needSpacing,
+  onDidSendAttempt,
+}) {
+  const client = await pool.connect();
+  let insertedLogId = null;
+  let plainUrl = null;
+  try {
+    await client.query('BEGIN');
+    const logRes = await client.query(
+      `INSERT INTO tracker_notification_log (tracker_id, kind, local_date, channel, status)
+       VALUES ($1, $2, $3::date, 'discord', 'sent')
+       ON CONFLICT (tracker_id, kind, local_date, channel) DO NOTHING
+       RETURNING id`,
+      [trackerId, kind, localDate]
+    );
+    if (logRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return { outcome: 'skipped', disabled: false };
+    }
+    insertedLogId = logRes.rows[0].id;
+
+    plainUrl = decryptWebhookUrl(webhookUrlEnc);
+
+    if (needSpacing) {
+      await sleepImpl(1000);
+    }
+    onDidSendAttempt();
+
+    const postRes = await postDiscordWebhook(plainUrl, payload, { fetchImpl, sleepImpl });
+    if (!postRes.ok) {
+      const safeErr = scrubDiscordSecrets(postRes.error || 'Discord webhook post failed.', plainUrl);
+      await client.query(
+        `UPDATE tracker_notification_log
+         SET status = 'failed', error = $2
+         WHERE id = $1`,
+        [insertedLogId, safeErr]
+      );
+      if (postRes.disableConfig) {
+        await client.query(
+          `UPDATE tracker_discord
+           SET enabled = false, updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId]
+        );
+      }
+      await client.query('COMMIT');
+      logger.warn('Discord tracker notification failed', {
+        trackerId,
+        kind,
+        status: postRes.status,
+        disabled: Boolean(postRes.disableConfig),
+        error: safeErr,
+      });
+      return { outcome: 'failed', disabled: Boolean(postRes.disableConfig) };
+    }
+
+    await client.query('COMMIT');
+    return { outcome: 'sent', disabled: false };
+  } catch (err) {
+    const safeErr = scrubDiscordSecrets(err?.message || 'Unexpected Discord notification error.', plainUrl);
+    if (insertedLogId) {
+      await client.query(
+        `UPDATE tracker_notification_log SET status = 'failed', error = $2 WHERE id = $1`,
+        [insertedLogId, safeErr]
+      ).catch(() => {});
+      await client.query('COMMIT').catch(() => {});
+    } else {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+    logger.warn('Discord tracker notification errored', { trackerId, kind, error: safeErr });
+    return { outcome: 'failed', disabled: false };
+  } finally {
+    client.release();
+  }
+}
+
+async function runTrackerDiscordPass({ instant, fetchImpl, sleepImpl }) {
+  if (!isDiscordEncryptionConfigured()) {
+    return { discordSent: 0, discordSkipped: 0, discordErrors: 0 };
+  }
+
+  const sleepFn = sleepImpl || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let discordSent = 0;
+  let discordSkipped = 0;
+  let discordErrors = 0;
+  let outboundAttemptCount = 0;
+
+  const { rows: trackers } = await pool.query(
+    `SELECT t.id, t.name, t.timezone, t.status, t.notifications_enabled,
+            td.webhook_url_enc, td.enabled AS discord_enabled,
+            td.morning_time::text AS morning_time,
+            td.evening_time::text AS evening_time,
+            td.show_progress
+     FROM trackers t
+     JOIN tracker_discord td ON td.tracker_id = t.id
+     WHERE t.status = 'active'
+       AND t.notifications_enabled = true
+       AND td.enabled = true
+       AND EXISTS (SELECT 1 FROM tracker_sheet_items s WHERE s.tracker_id = t.id)
+     ORDER BY t.id ASC`
+  );
+
+  for (const row of trackers) {
+    try {
+      const trackerTz = isValidTimezone(row.timezone) ? row.timezone.trim() : 'Asia/Kolkata';
+      const localDate = dateInTz(instant, trackerTz);
+      const localTime = timeInTz(instant, trackerTz);
+      const morningTime = normalizeTimeValue(row.morning_time, '08:00');
+      const eveningTime = row.evening_time ? normalizeTimeValue(row.evening_time, null) : null;
+
+      const inMorning = isWithinThreeHourWindow(localTime, morningTime);
+      const inEvening = Boolean(eveningTime && isWithinThreeHourWindow(localTime, eveningTime));
+
+      if (!inMorning && !inEvening) {
+        discordSkipped++;
+        continue;
+      }
+
+      let trackerDisabled = false;
+
+      if (inMorning) {
+        const morningPayload = await buildTrackerDiscordMorningPayload(row, localDate);
+        if (morningPayload) {
+          const res = await deliverTrackerDiscordIdempotently({
+            trackerId: row.id,
+            kind: 'morning',
+            localDate,
+            webhookUrlEnc: row.webhook_url_enc,
+            payload: morningPayload,
+            fetchImpl,
+            sleepImpl: sleepFn,
+            needSpacing: outboundAttemptCount > 0,
+            onDidSendAttempt: () => {
+              outboundAttemptCount++;
+            },
+          });
+          if (res.outcome === 'sent') discordSent++;
+          else if (res.outcome === 'skipped') discordSkipped++;
+          else discordErrors++;
+          if (res.disabled) trackerDisabled = true;
+        } else {
+          discordSkipped++;
+        }
+      }
+
+      if (inEvening && !trackerDisabled) {
+        const eveningPayload = await buildTrackerDiscordEveningPayload(row, row, localDate);
+        if (eveningPayload) {
+          const res = await deliverTrackerDiscordIdempotently({
+            trackerId: row.id,
+            kind: 'evening',
+            localDate,
+            webhookUrlEnc: row.webhook_url_enc,
+            payload: eveningPayload,
+            fetchImpl,
+            sleepImpl: sleepFn,
+            needSpacing: outboundAttemptCount > 0,
+            onDidSendAttempt: () => {
+              outboundAttemptCount++;
+            },
+          });
+          if (res.outcome === 'sent') discordSent++;
+          else if (res.outcome === 'skipped') discordSkipped++;
+          else discordErrors++;
+        } else {
+          discordSkipped++;
+        }
+      }
+    } catch (err) {
+      discordErrors++;
+      logger.warn('Unexpected error in tracker Discord pass', {
+        trackerId: row.id,
+        error: scrubDiscordSecrets(err?.message || 'Error'),
+      });
+    }
+  }
+
+  return { discordSent, discordSkipped, discordErrors };
+}
+
 /**
  * Scheduled daily notification runner.
- * Evaluates morning digests and evening reminders per user in each user's local timezone.
+ * Evaluates morning digests and evening reminders per user in each user's local timezone,
+ * plus independent tracker-level Discord room posts in each tracker's timezone.
  *
- * @param {{ now?: Date|string|number, deliver?: Function }} [options]
- * @returns {Promise<{ ok: boolean, usersChecked: number, morningSent: number, eveningSent: number, skipped: number, errors: number }>}
+ * @param {{ now?: Date|string|number, deliver?: Function, discordFetch?: Function, discordSleep?: Function }} [options]
  */
-export async function runDailyNotifications({ now = new Date(), deliver = defaultDeliver } = {}) {
+export async function runDailyNotifications({
+  now = new Date(),
+  deliver = defaultDeliver,
+  discordFetch,
+  discordSleep,
+} = {}) {
   const instant = now instanceof Date ? now : new Date(now);
 
   await ensureAllTrackerAssignmentsGenerated(instant);
@@ -435,6 +830,17 @@ export async function runDailyNotifications({ now = new Date(), deliver = defaul
     }
   }
 
+  let discordStats = { discordSent: 0, discordSkipped: 0, discordErrors: 0 };
+  try {
+    discordStats = await runTrackerDiscordPass({
+      instant,
+      fetchImpl: discordFetch,
+      sleepImpl: discordSleep,
+    });
+  } catch (err) {
+    logger.warn('Tracker Discord pass failed', { error: scrubDiscordSecrets(err?.message || 'Unknown error') });
+  }
+
   return {
     ok: true,
     usersChecked,
@@ -442,5 +848,6 @@ export async function runDailyNotifications({ now = new Date(), deliver = defaul
     eveningSent,
     skipped,
     errors,
+    ...discordStats,
   };
 }
