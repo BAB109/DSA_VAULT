@@ -100,3 +100,58 @@ export function addDays(dateStr, n) {
 export function addDaysString(dateStr, n) {
   return addDays(dateStr, n);
 }
+
+/**
+ * Extracts local wall-clock time components for an instant in the given timezone.
+ *
+ * @param {Date|number|string} [instant=new Date()]
+ * @param {string} [tz='UTC']
+ * @returns {{ hours: number, minutes: number, seconds: number, totalMinutes: number, totalSeconds: number, hhmm: string }}
+ */
+export function timeInTz(instant = new Date(), tz = 'UTC') {
+  const safeTz = isValidTimezone(tz) ? tz.trim() : 'UTC';
+  const dt = instant instanceof Date ? instant : new Date(instant);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: safeTz,
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(dt);
+
+  const map = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+
+  let hours = parseInt(map.hour, 10);
+  if (Number.isNaN(hours) || hours === 24) hours = 0;
+  const minutes = parseInt(map.minute, 10) || 0;
+  const seconds = parseInt(map.second, 10) || 0;
+
+  return {
+    hours,
+    minutes,
+    seconds,
+    totalMinutes: hours * 60 + minutes,
+    totalSeconds: hours * 3600 + minutes * 60 + seconds,
+    hhmm: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Checks whether a string is a valid calendar 'YYYY-MM-DD' date (rejects e.g. 2026-02-30).
+ *
+ * @param {string} str
+ * @returns {boolean}
+ */
+export function isValidCalendarDate(str) {
+  if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}

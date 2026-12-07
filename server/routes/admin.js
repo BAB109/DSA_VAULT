@@ -18,6 +18,7 @@ import {
   createTrackerInvite,
   revokeTrackerInvite,
 } from '../services/trackerAdminShared.js';
+import { buildDigestPreview } from '../services/notifications.js';
 
 const router = express.Router();
 
@@ -747,11 +748,11 @@ router.get('/catalog', async (req, res) => {
   }
 });
 
-// ── PATCH /api/admin/trackers/:id ─────────────────────────────────────────────
-router.patch('/trackers/:id', async (req, res) => {
+// ── PATCH / PUT /api/admin/trackers/:id ──────────────────────────────────────
+async function handleUpdateTracker(req, res) {
   const { id: trackerId } = req.params;
   const adminId = req.user.id;
-  const { name, timezone, per_day, status, applyToday } = req.body || {};
+  const { name, timezone, per_day, status, applyToday, notificationsEnabled, notifications_enabled } = req.body || {};
 
   if (!isValidUUID(trackerId)) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
@@ -797,6 +798,16 @@ router.patch('/trackers/:id', async (req, res) => {
         return res.status(400).json({ error: 'INVALID_STATUS', message: 'Status must be active or archived.' });
       }
       updatedStatus = status;
+    }
+
+    let updatedNotificationsEnabled = current.notifications_enabled ?? true;
+    const rawNotifEnabled = notificationsEnabled !== undefined ? notificationsEnabled : notifications_enabled;
+    if (rawNotifEnabled !== undefined) {
+      if (typeof rawNotifEnabled !== 'boolean') {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'notificationsEnabled must be a boolean.' });
+      }
+      updatedNotificationsEnabled = rawNotifEnabled;
     }
 
     let updatedPerDay = current.per_day;
@@ -853,10 +864,10 @@ router.patch('/trackers/:id', async (req, res) => {
 
     const { rows: updatedRows } = await client.query(
       `UPDATE trackers
-       SET name = $1, timezone = $2, per_day = $3, status = $4
-       WHERE id = $5
+       SET name = $1, timezone = $2, per_day = $3, status = $4, notifications_enabled = $5
+       WHERE id = $6
        RETURNING *`,
-      [updatedName, updatedTz, updatedPerDay, updatedStatus, trackerId]
+      [updatedName, updatedTz, updatedPerDay, updatedStatus, updatedNotificationsEnabled, trackerId]
     );
     const updated = updatedRows[0];
 
@@ -866,12 +877,14 @@ router.patch('/trackers/:id', async (req, res) => {
         timezone: current.timezone,
         per_day: current.per_day,
         status: current.status,
+        notifications_enabled: current.notifications_enabled ?? true,
       },
       updated: {
         name: updated.name,
         timezone: updated.timezone,
         per_day: updated.per_day,
         status: updated.status,
+        notifications_enabled: updated.notifications_enabled,
         applyToday: Boolean(applyToday),
       },
     }, client);
@@ -882,12 +895,131 @@ router.patch('/trackers/:id', async (req, res) => {
       publicCode: updated.public_code,
       perDay: updated.per_day,
       startDate: updated.start_date,
+      notificationsEnabled: updated.notifications_enabled,
     });
   } catch (err) {
     await client.query('ROLLBACK');
     return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   } finally {
     client.release();
+  }
+}
+
+router.patch('/trackers/:id', handleUpdateTracker);
+router.put('/trackers/:id', handleUpdateTracker);
+
+// Rate limiter: 5 announcements per hour per tracker
+const announceLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  skipFailedRequests: true,
+  keyGenerator: (req) => `announce:${req.params.id}`,
+  validate: { keyGeneratorIpFallback: false },
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: 'TOO_MANY_REQUESTS',
+    message: 'Announcement rate limit exceeded (max 5 per hour per tracker).',
+  },
+});
+
+// ── POST /api/admin/trackers/:id/announce ─────────────────────────────────────
+router.post('/trackers/:id/announce', announceLimiter, async (req, res) => {
+  const { id: trackerId } = req.params;
+  const adminId = req.user.id;
+  const rawMessage = req.body?.message;
+
+  if (!isValidUUID(trackerId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+  }
+  if (typeof rawMessage !== 'string' || !rawMessage.trim()) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Announcement message is required.' });
+  }
+  const message = rawMessage.trim();
+  if (message.length > 500) {
+    return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Announcement message must be at most 500 characters.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const { rows: trkRows } = await client.query(
+      'SELECT id, name FROM trackers WHERE id = $1',
+      [trackerId]
+    );
+    if (trkRows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
+    }
+    const tracker = trkRows[0];
+
+    const { rows: members } = await client.query(
+      'SELECT user_id FROM tracker_members WHERE tracker_id = $1',
+      [trackerId]
+    );
+
+    const title = `Announcement: ${tracker.name}`;
+    const link = `/trackers/${trackerId}`;
+    for (const m of members) {
+      await client.query(
+        `INSERT INTO notifications (user_id, tracker_id, kind, title, body, link)
+         VALUES ($1, $2, 'announcement', $3, $4, $5)`,
+        [m.user_id, trackerId, title, message, link]
+      );
+    }
+
+    await writeAuditLog(adminId, 'tracker_announcement', trackerId, {
+      trackerName: tracker.name,
+      memberCount: members.length,
+      message,
+    }, client);
+
+    await client.query('COMMIT');
+    return res.status(201).json({
+      success: true,
+      trackerId,
+      sentCount: members.length,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  } finally {
+    client.release();
+  }
+});
+
+// ── POST /api/admin/notify/test ───────────────────────────────────────────────
+router.post('/notify/test', async (req, res) => {
+  const adminId = req.user.id;
+  try {
+    const { rows } = await pool.query(
+      `INSERT INTO notifications (user_id, tracker_id, kind, title, body, link)
+       VALUES ($1, NULL, 'test', 'Test Notification', 'Your DSA Vault notifications are configured and working.', '/notifications')
+       RETURNING id, user_id, kind, title, body, link, created_at`,
+      [adminId]
+    );
+    await writeAuditLog(adminId, 'notify_test', null, { notificationId: rows[0].id });
+    return res.status(201).json({ success: true, notification: rows[0] });
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
+  }
+});
+
+// ── GET /api/admin/notify/preview/:userId ─────────────────────────────────────
+router.get('/notify/preview/:userId', async (req, res) => {
+  const { userId } = req.params;
+  if (!isValidUUID(userId)) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'User not found.' });
+  }
+  try {
+    const preview = await buildDigestPreview(userId, new Date());
+    if (!preview) {
+      return res.status(404).json({ error: 'NOT_FOUND', message: 'User not found.' });
+    }
+    return res.status(200).json(preview);
+  } catch (err) {
+    return res.status(500).json({ error: 'SERVER_ERROR', message: err.message });
   }
 });
 

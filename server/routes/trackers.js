@@ -135,7 +135,7 @@ export async function requireTrackerMember(req, res, next) {
 }
 
 // ── Assignment Generator Service ─────────────────────────────────────────────
-export async function generateAssignments(trackerId, client) {
+export async function generateAssignments(trackerId, client, now = new Date()) {
   const trackerRes = await client.query(
     'SELECT id, timezone, per_day, start_date::text, status FROM trackers WHERE id = $1 FOR UPDATE',
     [trackerId]
@@ -151,7 +151,7 @@ export async function generateAssignments(trackerId, client) {
   const perDay = tracker.per_day;
   const startDateStr = tracker.start_date;
 
-  const todayStr = getTodayInTimezone(timezone);
+  const todayStr = getTodayInTimezone(timezone, now);
 
   // Check if sheet is empty
   const sheetCountRes = await client.query(

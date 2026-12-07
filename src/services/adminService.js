@@ -78,6 +78,18 @@ export const adminService = {
   removeMember: (trackerId, userId) =>
     adminApi(`/admin/trackers/${trackerId}/members/${userId}/remove`, { method: 'POST' }),
 
+  // Notifications & announcements
+  announceTracker: (id, message) =>
+    adminApi(`/admin/trackers/${id}/announce`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+  sendTestNotification: () =>
+    adminApi('/admin/notify/test', {
+      method: 'POST',
+    }),
+  previewDigest: (userId) => adminApi(`/admin/notify/preview/${userId}`),
+
   // Audit log
   getAudit: (trackerId = null, limit = 50) => {
     const params = new URLSearchParams();

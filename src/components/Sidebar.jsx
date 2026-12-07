@@ -2,19 +2,22 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, PlusCircle, BookOpen, RotateCcw,
   BarChart2, Settings, BookMarked, Menu, X, LogOut,
-  Users, Shield,
+  Users, Shield, Bell, Calendar,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { hasValidAdminToken } from '../services/adminApi';
+import { NotificationBell } from './NotificationBell';
 
 const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
+  { to: '/today', icon: Calendar, label: 'Today' },
   { to: '/trackers', icon: Users, label: 'Trackers' },
   { to: '/add', icon: PlusCircle, label: 'Add Problem' },
   { to: '/library', icon: BookOpen, label: 'Problem Library' },
   { to: '/revision', icon: RotateCcw, label: 'Revision Center' },
   { to: '/analytics', icon: BarChart2, label: 'Analytics' },
+  { to: '/notifications', icon: Bell, label: 'Notifications' },
   { to: '/settings', icon: Settings, label: 'Settings' },
 ];
 
@@ -83,6 +86,7 @@ export function Sidebar() {
             <span className="font-bold text-white text-sm">DSA Vault</span>
           </div>
         </div>
+        <NotificationBell variant="dark" />
       </header>
 
       {/* Mobile backdrop */}

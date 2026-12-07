@@ -22,6 +22,9 @@ import {
   RefreshCw,
   AlertCircle,
   X,
+  Bell,
+  Send,
+  Eye,
 } from 'lucide-react';
 import { adminService } from '../services/adminService';
 import { useToast } from '../components/admin/AdminToast';
@@ -100,8 +103,18 @@ export default function AdminTrackerDetail() {
     timezone: 'Asia/Kolkata',
     per_day: 2,
     applyToday: false,
+    notificationsEnabled: true,
   });
   const [settingsSaving, setSettingsSaving] = useState(false);
+
+  // Admin Notifications / Announcements States
+  const [announceMessage, setAnnounceMessage] = useState('');
+  const [announcing, setAnnouncing] = useState(false);
+  const [membersForPreview, setMembersForPreview] = useState([]);
+  const [previewUserId, setPreviewUserId] = useState('');
+  const [previewData, setPreviewData] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
 
   // Activity / Audit Log Tab State
   const [auditLogs, setAuditLogs] = useState([]);
@@ -125,6 +138,7 @@ export default function AdminTrackerDetail() {
         timezone: t.timezone || 'Asia/Kolkata',
         per_day: t.perDay || t.per_day || 2,
         applyToday: false,
+        notificationsEnabled: t.notificationsEnabled !== false,
       });
     } catch (err) {
       setError(err.message || 'Failed to load tracker.');
@@ -182,8 +196,16 @@ export default function AdminTrackerDetail() {
       fetchAudit();
     } else if (activeTab === 'submissions') {
       fetchSubmissions();
+    } else if (activeTab === 'settings') {
+      adminService.getMembers(trackerId).then((res) => {
+        const list = res?.members || (Array.isArray(res) ? res : []);
+        setMembersForPreview(list);
+        if (list.length > 0 && !previewUserId) {
+          setPreviewUserId(list[0].userId || list[0].id || '');
+        }
+      }).catch(() => {});
     }
-  }, [activeTab, fetchAudit, fetchSubmissions]);
+  }, [activeTab, fetchAudit, fetchSubmissions, trackerId, previewUserId]);
 
   // ── Debounced Catalog Search with Out-of-Order Guards ───────────────────────
   useEffect(() => {
@@ -369,6 +391,7 @@ export default function AdminTrackerDetail() {
         timezone: settingsForm.timezone,
         per_day: parseInt(settingsForm.per_day, 10),
         applyToday: settingsForm.applyToday,
+        notificationsEnabled: settingsForm.notificationsEnabled,
       });
       setTracker(updated);
       success('Tracker settings updated successfully.');
@@ -377,6 +400,53 @@ export default function AdminTrackerDetail() {
       toastError(err.data?.message || err.message || 'Failed to update settings.');
     } finally {
       setSettingsSaving(false);
+    }
+  };
+
+  const handleSendAnnouncement = async (e) => {
+    e.preventDefault();
+    const trimmed = announceMessage.trim();
+    if (!trimmed) {
+      toastError('Announcement message cannot be empty.');
+      return;
+    }
+    setAnnouncing(true);
+    try {
+      const res = await adminService.announceTracker(trackerId, trimmed);
+      setAnnounceMessage('');
+      success(`Announcement sent to ${res?.sentCount ?? 0} member(s).`);
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to send announcement.');
+    } finally {
+      setAnnouncing(false);
+    }
+  };
+
+  const handlePreviewDigest = async () => {
+    if (!previewUserId.trim()) {
+      toastError('Select a member or enter a user ID to preview.');
+      return;
+    }
+    setPreviewLoading(true);
+    try {
+      const res = await adminService.previewDigest(previewUserId.trim());
+      setPreviewData(res);
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to preview digest.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleSendTestNotif = async () => {
+    setSendingTest(true);
+    try {
+      await adminService.sendTestNotification();
+      success('Test notification sent to your admin inbox.');
+    } catch (err) {
+      toastError(err.data?.message || err.message || 'Failed to send test notification.');
+    } finally {
+      setSendingTest(false);
     }
   };
 
@@ -1046,6 +1116,21 @@ export default function AdminTrackerDetail() {
                   </label>
                 </div>
 
+                <div className="p-3.5 bg-gray-50 border border-gray-200 rounded-xl flex items-start gap-2.5">
+                  <input
+                    id="notifications-enabled"
+                    type="checkbox"
+                    checked={Boolean(settingsForm.notificationsEnabled)}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, notificationsEnabled: e.target.checked })
+                    }
+                    className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300"
+                  />
+                  <label htmlFor="notifications-enabled" className="text-xs text-gray-800 cursor-pointer">
+                    <span className="font-semibold">Enable daily digest notifications for this tracker</span> (when disabled, assignments from this room are excluded from daily digests and reminders).
+                  </label>
+                </div>
+
                 <div className="flex items-center justify-between pt-2">
                   <button
                     type="button"
@@ -1065,6 +1150,122 @@ export default function AdminTrackerDetail() {
                   </button>
                 </div>
               </form>
+            </CardBody>
+          </Card>
+
+          {/* Announcements & Notification Tools */}
+          <Card>
+            <CardHeader
+              title={
+                <span className="flex items-center gap-2">
+                  <Bell size={16} className="text-indigo-600" />
+                  Announcements & Notification Preview
+                </span>
+              }
+              subtitle="Send a plain-text announcement to all members (max 5/hr per tracker) or preview a member's daily digest."
+            />
+            <CardBody className="p-6 space-y-6">
+              <form onSubmit={handleSendAnnouncement} className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="announce-msg" className="text-xs font-semibold text-gray-700">
+                    Room Announcement (plain text)
+                  </label>
+                  <span className="text-[11px] text-gray-400 font-mono">
+                    {announceMessage.length} / 500
+                  </span>
+                </div>
+                <textarea
+                  id="announce-msg"
+                  rows={3}
+                  maxLength={500}
+                  value={announceMessage}
+                  onChange={(e) => setAnnounceMessage(e.target.value)}
+                  placeholder="Share schedule notes or reminders with all tracker members..."
+                  className="w-full text-xs px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSendTestNotif}
+                    disabled={sendingTest}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-xl transition cursor-pointer disabled:opacity-50"
+                  >
+                    <Bell size={13} />
+                    <span>{sendingTest ? 'Sending...' : 'Send Test to My Inbox'}</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={announcing || !announceMessage.trim()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl transition cursor-pointer disabled:opacity-50"
+                  >
+                    <Send size={13} />
+                    <span>{announcing ? 'Sending...' : 'Send Announcement'}</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="pt-5 border-t border-gray-100 space-y-3">
+                <label className="block text-xs font-semibold text-gray-700">
+                  Dry-Run Digest Preview (creates no notifications)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {membersForPreview.length > 0 ? (
+                    <select
+                      value={previewUserId}
+                      onChange={(e) => setPreviewUserId(e.target.value)}
+                      className="flex-1 min-w-[200px] text-xs px-3 py-2 border border-gray-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {membersForPreview.map((m) => {
+                        const uid = m.userId || m.id;
+                        return (
+                          <option key={uid} value={uid}>
+                            {m.username} ({uid.slice(0, 8)}…)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={previewUserId}
+                      onChange={(e) => setPreviewUserId(e.target.value)}
+                      placeholder="Enter member user UUID..."
+                      className="flex-1 min-w-[200px] text-xs px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handlePreviewDigest}
+                    disabled={previewLoading}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition cursor-pointer disabled:opacity-50"
+                  >
+                    <Eye size={13} />
+                    <span>{previewLoading ? 'Loading...' : 'Preview Digest'}</span>
+                  </button>
+                </div>
+
+                {previewData && (
+                  <div className="p-4 bg-gray-50 border border-gray-200 rounded-xl space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-gray-600">
+                      <span>Timezone: <strong className="font-mono text-gray-800">{previewData.timezone}</strong></span>
+                      <span>•</span>
+                      <span>Local: <strong className="font-mono text-gray-800">{previewData.localDate} {previewData.localTime}</strong></span>
+                      <span>•</span>
+                      <span>Would send morning: <strong>{previewData.wouldSendMorning ? 'Yes' : 'No'}</strong></span>
+                      <span>•</span>
+                      <span>Would send evening: <strong>{previewData.wouldSendEvening ? 'Yes' : 'No'}</strong></span>
+                    </div>
+                    {previewData.morningDigest ? (
+                      <div className="p-3 bg-white border border-gray-200 rounded-lg space-y-1">
+                        <p className="font-bold text-gray-900">{previewData.morningDigest.title}</p>
+                        <p className="text-gray-600 whitespace-pre-line">{previewData.morningDigest.body}</p>
+                      </div>
+                    ) : (
+                      <p className="text-gray-400 italic">No morning digest content (0 pending tracker problems and 0 due reviews).</p>
+                    )}
+                  </div>
+                )}
+              </div>
             </CardBody>
           </Card>
 

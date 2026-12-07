@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { TimerProvider } from './context/TimerContext';
 import FloatingQuickWidget from './components/widgets/FloatingQuickWidget';
 import { Sidebar } from './components/Sidebar';
+import { NotificationBell } from './components/NotificationBell';
 import { Spinner } from './components/States';
 
 // Pages
@@ -20,6 +21,8 @@ import Settings from './pages/Settings';
 import Trackers from './pages/Trackers';
 import TrackerJoin from './pages/TrackerJoin';
 import TrackerDetail from './pages/TrackerDetail';
+import Notifications from './pages/Notifications';
+import Today from './pages/Today';
 import AdminOverview from './pages/AdminOverview';
 import AdminTrackerDetail from './pages/AdminTrackerDetail';
 import AdminAudit from './pages/AdminAudit';
@@ -34,6 +37,9 @@ function Layout({ children }) {
     <div className="flex h-screen bg-gray-50 overflow-hidden">
       <Sidebar />
       <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-14 lg:pt-0">
+        <div className="hidden lg:flex items-center justify-end px-8 py-3 border-b border-gray-200/80 bg-white/80 backdrop-blur-xs sticky top-0 z-20">
+          <NotificationBell variant="light" />
+        </div>
         <div className="px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6 max-w-7xl mx-auto w-full min-w-0">
           {children}
         </div>
@@ -105,6 +111,14 @@ export default function App() {
           <Route
             path="/"
             element={<RequireAuth><Layout><Dashboard /></Layout></RequireAuth>}
+          />
+          <Route
+            path="/today"
+            element={<RequireAuth><Layout><Today /></Layout></RequireAuth>}
+          />
+          <Route
+            path="/notifications"
+            element={<RequireAuth><Layout><Notifications /></Layout></RequireAuth>}
           />
           <Route
             path="/add"

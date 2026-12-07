@@ -52,6 +52,8 @@ export async function fetchTrackerDetails(trackerId) {
     startDate: tracker.start_date,
     start_date: tracker.start_date,
     status: tracker.status || 'active',
+    notificationsEnabled: tracker.notifications_enabled ?? true,
+    notifications_enabled: tracker.notifications_enabled ?? true,
     sheetStatus,
     sheet: { status: sheetStatus },
     createdAt: tracker.created_at,

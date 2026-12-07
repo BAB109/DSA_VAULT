@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { settingsService } from '../services/problemService';
+import { notificationService } from '../services/notificationService';
 
 import { LoadingState, ErrorState } from '../components/States';
 import { Card, CardHeader, CardBody } from '../components/Card';
 import { Input, Button } from '../components/FormControls';
-import { Sliders, Calendar, Target, CheckCircle2 } from 'lucide-react';
+import { Sliders, Calendar, Target, CheckCircle2, Bell, VolumeX } from 'lucide-react';
 
 function SaveBanner({ visible }) {
   if (!visible) return null;
@@ -17,6 +18,16 @@ function SaveBanner({ visible }) {
 
 export default function Settings() {
   const [settings, setSettings] = useState(null);
+  const [notifPrefs, setNotifPrefs] = useState({
+    inApp: true,
+    morningEnabled: true,
+    morningTime: '08:00',
+    eveningEnabled: true,
+    eveningTime: '20:00',
+    includeRevisions: true,
+    muteUntil: null,
+  });
+  const [muting, setMuting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -25,9 +36,14 @@ export default function Settings() {
   const load = () => {
     setLoading(true);
     setError(null);
-    settingsService
-      .get()
-      .then((s) => setSettings(s))
+    Promise.all([
+      settingsService.get(),
+      notificationService.getPrefs().catch(() => null),
+    ])
+      .then(([s, np]) => {
+        setSettings(s);
+        if (np) setNotifPrefs(np);
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   };
@@ -44,13 +60,53 @@ export default function Settings() {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await settingsService.update(settings);
+      await Promise.all([
+        settingsService.update(settings),
+        notificationService.updatePrefs(notifPrefs),
+      ]);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
       alert(err.message || 'Failed to save settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleMuteForWeek = async () => {
+    setMuting(true);
+    try {
+      const tz = settings?.timezone || 'UTC';
+      const todayInUserTz = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date());
+      const [y, m, d] = todayInUserTz.split('-').map(Number);
+      const weekAhead = new Date(Date.UTC(y, m - 1, d + 7)).toISOString().slice(0, 10);
+      const updated = await notificationService.updatePrefs({ muteUntil: weekAhead });
+      setNotifPrefs(updated);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      alert(err.message || 'Failed to mute notifications.');
+    } finally {
+      setMuting(false);
+    }
+  };
+
+  const handleUnmute = async () => {
+    setMuting(true);
+    try {
+      const updated = await notificationService.updatePrefs({ muteUntil: null });
+      setNotifPrefs(updated);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      alert(err.message || 'Failed to unmute notifications.');
+    } finally {
+      setMuting(false);
     }
   };
 
@@ -315,6 +371,115 @@ export default function Settings() {
             <p className="text-xs text-gray-500 mt-1">
               Currently evaluated as: <span className="font-mono font-medium text-gray-700">{settings.timezone || 'UTC'}</span>
             </p>
+          </div>
+        </CardBody>
+      </Card>
+
+      {/* ── Notifications Preferences ───────────────────────────────────────── */}
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2">
+              <Bell size={18} className="text-indigo-600" />
+              Notifications
+            </span>
+          }
+          subtitle={`Daily digest & reminder windows use your configured timezone (${settings.timezone || 'UTC'})`}
+        />
+        <CardBody className="space-y-4">
+          <label className="flex items-start justify-between gap-4 p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-gray-900">In-app notifications</p>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Deliver daily digests, evening reminders, and tracker announcements to your bell inbox.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(notifPrefs.inApp)}
+              onChange={(e) => setNotifPrefs((p) => ({ ...p, inApp: e.target.checked }))}
+              className="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 space-y-2.5">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm font-medium text-gray-900">Morning daily digest</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(notifPrefs.morningEnabled)}
+                  onChange={(e) => setNotifPrefs((p) => ({ ...p, morningEnabled: e.target.checked }))}
+                  className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                />
+              </label>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-gray-500">Digest time (3h window)</span>
+                <input
+                  type="time"
+                  value={notifPrefs.morningTime || '08:00'}
+                  onChange={(e) => setNotifPrefs((p) => ({ ...p, morningTime: e.target.value }))}
+                  className="px-2.5 py-1 text-xs font-mono bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 space-y-2.5">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <span className="text-sm font-medium text-gray-900">Evening reminder</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(notifPrefs.eveningEnabled)}
+                  onChange={(e) => setNotifPrefs((p) => ({ ...p, eveningEnabled: e.target.checked }))}
+                  className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                />
+              </label>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-gray-500">Reminder time (3h window)</span>
+                <input
+                  type="time"
+                  value={notifPrefs.eveningTime || '20:00'}
+                  onChange={(e) => setNotifPrefs((p) => ({ ...p, eveningTime: e.target.value }))}
+                  className="px-2.5 py-1 text-xs font-mono bg-white border border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <label className="flex items-start justify-between gap-4 p-3.5 bg-gray-50/70 rounded-xl border border-gray-100 cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-gray-900">Include spaced-repetition reviews</p>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Include due and overdue revision counts in your morning digest and evening reminder.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(notifPrefs.includeRevisions)}
+              onChange={(e) => setNotifPrefs((p) => ({ ...p, includeRevisions: e.target.checked }))}
+              className="mt-1 h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-amber-50/50 rounded-xl border border-amber-200/60">
+            <div className="flex items-center gap-2 text-xs text-amber-900">
+              <VolumeX size={15} className="text-amber-600 shrink-0" />
+              <span>
+                {notifPrefs.muteUntil
+                  ? `Notifications muted through ${notifPrefs.muteUntil}`
+                  : 'Need a break? Pause digests and reminders for 7 days.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {notifPrefs.muteUntil && (
+                <Button variant="secondary" size="sm" onClick={handleUnmute} loading={muting}>
+                  Unmute
+                </Button>
+              )}
+              <Button variant="secondary" size="sm" onClick={handleMuteForWeek} loading={muting}>
+                Mute for a week
+              </Button>
+            </div>
           </div>
         </CardBody>
       </Card>

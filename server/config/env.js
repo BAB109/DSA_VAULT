@@ -148,13 +148,21 @@ export function validateEnv() {
     warnings.push(...adminValidation.warnings);
   }
 
-  // 3. Database Configuration
+  // 3. CRON_SECRET Validation
+  const cronSecret = process.env.CRON_SECRET || '';
+  if (isProduction && cronSecret.length < 32) {
+    errors.push('CRON_SECRET must be at least 32 characters long in production.');
+  } else if (!isProduction && cronSecret && cronSecret.length < 32) {
+    warnings.push('CRON_SECRET is shorter than 32 characters; use at least 32 characters in production.');
+  }
+
+  // 4. Database Configuration
   const hasDbConfig = Boolean(dbUrl || pgHost || process.env.PGDATABASE);
   if (!hasDbConfig && isProduction) {
     warnings.push('No PostgreSQL configuration found (DATABASE_URL or PGHOST). Server will use in-memory store.');
   }
 
-  // 4. CORS / Client URL Configuration
+  // 5. CORS / Client URL Configuration
   if (isProduction && !clientUrl) {
     warnings.push('CLIENT_URL is not defined in production; CORS will allow all origins if not restricted.');
   }
