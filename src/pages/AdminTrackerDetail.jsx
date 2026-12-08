@@ -126,6 +126,8 @@ export default function AdminTrackerDetail() {
     eveningTime: null,
     showProgress: false,
     encryptionAvailable: true,
+    retryAfterAt: null,
+    lastError: null,
   });
   const [discordForm, setDiscordForm] = useState({
     webhookUrl: '', // write-only, never prefilled
@@ -136,6 +138,7 @@ export default function AdminTrackerDetail() {
   });
   const [discordSaving, setDiscordSaving] = useState(false);
   const [discordTesting, setDiscordTesting] = useState(false);
+  const [testCooldownSec, setTestCooldownSec] = useState(0);
   const [discordRemoving, setDiscordRemoving] = useState(false);
   const [discordPreview, setDiscordPreview] = useState(null);
   const [discordPreviewLoading, setDiscordPreviewLoading] = useState(false);
@@ -239,6 +242,10 @@ export default function AdminTrackerDetail() {
           eveningTime: d.eveningTime || '',
           showProgress: Boolean(d.showProgress),
         });
+        if (d.retryAfterAt) {
+          const remaining = Math.ceil((new Date(d.retryAfterAt).getTime() - Date.now()) / 1000);
+          if (remaining > 0) setTestCooldownSec(remaining);
+        }
       }).catch(() => {});
     }
   }, [activeTab, fetchAudit, fetchSubmissions, trackerId]);
@@ -509,23 +516,70 @@ export default function AdminTrackerDetail() {
         eveningTime: updated.eveningTime || '',
         showProgress: Boolean(updated.showProgress),
       });
+      if (!updated.retryAfterAt) {
+        setTestCooldownSec(0);
+      }
       success('Discord webhook settings saved.');
     } catch (err) {
-      toastError(err.data?.message || err.message || 'Failed to save Discord settings.');
+      const msg = err.status === 400 && err.data?.message
+        ? err.data.message
+        : 'Failed to save Discord settings.';
+      toastError(msg);
     } finally {
       setDiscordSaving(false);
     }
   };
 
+  useEffect(() => {
+    if (testCooldownSec <= 0) return undefined;
+    const timer = setInterval(() => {
+      setTestCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [testCooldownSec]);
+
+  const formatDiscordError = (err, fallback) => {
+    const kind = err?.data?.kind || err?.data?.lastError;
+    if (kind === 'blocked') {
+      return 'Discord has temporarily blocked requests from this network. Try again later.';
+    }
+    if (err?.status === 429 || Number(err?.data?.retryAfterSeconds) > 0) {
+      const secs = Math.max(1, Math.ceil(Number(err?.data?.retryAfterSeconds) || 30));
+      return `Discord is asking us to slow down. Try again in ${secs} seconds.`;
+    }
+    if (err?.data?.disabled) {
+      return 'Discord rejected this webhook URL and it has been disabled.';
+    }
+    return fallback;
+  };
+
   const handleTestDiscord = async () => {
+    if (testCooldownSec > 0) return;
     setDiscordTesting(true);
     try {
       const res = await adminService.testTrackerDiscord(trackerId);
+      setTestCooldownSec(30);
+      setDiscordStatus((prev) => ({ ...prev, retryAfterAt: null, lastError: null }));
       success(res?.message || 'Test message sent to Discord.');
     } catch (err) {
-      toastError(err.data?.message || err.message || 'Failed to send Discord test message.');
-      if (err.data?.disabled) {
-        setDiscordStatus((prev) => ({ ...prev, enabled: false }));
+      toastError(formatDiscordError(err, 'Failed to send Discord test message.'));
+      const retrySec = Math.ceil(Number(err?.data?.retryAfterSeconds) || 0);
+      if (err?.status === 429 || retrySec > 0) {
+        setTestCooldownSec((prev) => Math.max(prev, retrySec > 0 ? retrySec : 30));
+      }
+      if (err?.data?.retryAfterAt || err?.data?.lastError) {
+        setDiscordStatus((prev) => ({
+          ...prev,
+          retryAfterAt: err.data?.retryAfterAt ?? prev.retryAfterAt,
+          lastError: err.data?.lastError ?? prev.lastError,
+        }));
+      }
+      if (err?.data?.disabled) {
+        setDiscordStatus((prev) => ({
+          ...prev,
+          enabled: false,
+          lastError: err.data?.lastError ?? prev.lastError,
+        }));
         setDiscordForm((prev) => ({ ...prev, enabled: false }));
       }
     } finally {
@@ -539,7 +593,7 @@ export default function AdminTrackerDetail() {
       const res = await adminService.previewTrackerDiscord(trackerId);
       setDiscordPreview(res);
     } catch (err) {
-      toastError(err.data?.message || err.message || 'Failed to load Discord preview.');
+      toastError(formatDiscordError(err, 'Failed to load Discord preview.'));
     } finally {
       setDiscordPreviewLoading(false);
     }
@@ -549,7 +603,15 @@ export default function AdminTrackerDetail() {
     setDiscordRemoving(true);
     try {
       await adminService.deleteTrackerDiscord(trackerId);
-      setDiscordStatus((prev) => ({ ...prev, configured: false, lastFour: null, enabled: false }));
+      setDiscordStatus((prev) => ({
+        ...prev,
+        configured: false,
+        lastFour: null,
+        enabled: false,
+        retryAfterAt: null,
+        lastError: null,
+      }));
+      setTestCooldownSec(0);
       setDiscordForm({
         webhookUrl: '',
         enabled: true,
@@ -560,7 +622,7 @@ export default function AdminTrackerDetail() {
       setDiscordPreview(null);
       success('Discord webhook removed.');
     } catch (err) {
-      toastError(err.data?.message || err.message || 'Failed to remove Discord webhook.');
+      toastError(formatDiscordError(err, 'Failed to remove Discord webhook.'));
     } finally {
       setDiscordRemoving(false);
     }
@@ -1393,8 +1455,18 @@ export default function AdminTrackerDetail() {
                   <MessageSquare size={16} className="text-indigo-600" />
                   <span>Discord Channel Webhook</span>
                   {discordStatus.configured ? (
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Configured (••••{discordStatus.lastFour || '****'})
+                    <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                      !discordStatus.enabled
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : (discordStatus.retryAfterAt && testCooldownSec > 0)
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}>
+                      {!discordStatus.enabled
+                        ? `Disabled (••••${discordStatus.lastFour || '****'})`
+                        : (discordStatus.retryAfterAt && testCooldownSec > 0)
+                          ? `${discordStatus.lastError === 'blocked' ? 'Blocked' : 'Rate Limited'} (••••${discordStatus.lastFour || '****'})`
+                          : `Active (••••${discordStatus.lastFour || '****'})`}
                     </span>
                   ) : (
                     <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
@@ -1411,6 +1483,40 @@ export default function AdminTrackerDetail() {
                   <code>NOTIFY_ENCRYPTION_KEY</code> is not configured on the server; Discord webhook saving and delivery are disabled.
                 </div>
               )}
+
+              {discordStatus.configured && (discordStatus.retryAfterAt || discordStatus.lastError) && (() => {
+                const retryFuture = Boolean(discordStatus.retryAfterAt && testCooldownSec > 0);
+                const nextRetryLabel = retryFuture
+                  ? new Date(discordStatus.retryAfterAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+                  : null;
+                const isInvalidWebhook = discordStatus.lastError === 'http_401' || discordStatus.lastError === 'http_404';
+                let statusMsg = null;
+                if (discordStatus.lastError === 'blocked') {
+                  statusMsg = 'Discord has temporarily blocked requests from this network. Try again later.';
+                } else if (discordStatus.lastError === 'rate_limited' || retryFuture) {
+                  statusMsg = retryFuture
+                    ? `Discord is asking us to slow down. Try again in ${testCooldownSec} seconds.`
+                    : 'Discord is asking us to slow down. Try again later.';
+                } else if (isInvalidWebhook) {
+                  statusMsg = 'Discord rejected this webhook URL and disabled delivery. Save a valid URL and re-enable.';
+                } else if (discordStatus.lastError) {
+                  statusMsg = 'Last Discord delivery encountered a temporary error.';
+                }
+                return statusMsg ? (
+                  <div className={`p-3 rounded-xl border text-xs ${
+                    isInvalidWebhook
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}>
+                    <p className="font-medium">{statusMsg}</p>
+                    {nextRetryLabel && (
+                      <p className="mt-1 text-[11px] opacity-90">
+                        Next retry after: <strong className="font-mono">{nextRetryLabel}</strong>
+                      </p>
+                    )}
+                  </div>
+                ) : null;
+              })()}
 
               <p className="text-xs text-gray-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <strong>How to create a webhook:</strong> Server Settings → Integrations → Webhooks → New Webhook → choose the channel → Copy Webhook URL.
@@ -1508,11 +1614,17 @@ export default function AdminTrackerDetail() {
                     <button
                       type="button"
                       onClick={handleTestDiscord}
-                      disabled={!discordStatus.configured || discordTesting || !discordStatus.encryptionAvailable}
+                      disabled={!discordStatus.configured || discordTesting || !discordStatus.encryptionAvailable || testCooldownSec > 0}
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-xl transition disabled:opacity-50"
                     >
                       <Send size={13} />
-                      <span>{discordTesting ? 'Sending...' : 'Send test message'}</span>
+                      <span>
+                        {discordTesting
+                          ? 'Sending...'
+                          : testCooldownSec > 0
+                            ? `Send test message (${testCooldownSec}s)`
+                            : 'Send test message'}
+                      </span>
                     </button>
 
                     <button

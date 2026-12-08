@@ -13,6 +13,7 @@
 
 import crypto from 'crypto';
 import { parseNotifyEncryptionKey } from '../config/env.js';
+import { logger } from '../logger.js';
 
 const WEBHOOK_REGEX = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/([0-9]{1,30})\/([A-Za-z0-9._-]{4,180})$/;
 const DISCORD_USER_ID_REGEX = /^[0-9]{17,20}$/;
@@ -192,87 +193,74 @@ export function truncateDiscordText(text, maxLen = 1990) {
 
 const DISCORD_USER_AGENT = 'DSA-Vault (https://github.com/BAB109/DSA_VAULT, 1.0)';
 
-// Per-webhook FIFO queue chains and rate-limit cooldown tracking
+// Per-webhook FIFO queue chains so concurrent requests serialize safely
 const webhookQueues = new Map(); // normalizedUrl -> Promise<void>
-const webhookCooldowns = new Map(); // normalizedUrl -> timestampMs
-let globalCooldownUntil = 0;
 
 /**
- * Clears in-memory Discord webhook queues/cooldown state (primarily for tests).
+ * Clears in-memory Discord webhook queues (primarily for tests).
  */
 export function resetDiscordRateLimitState() {
   webhookQueues.clear();
-  webhookCooldowns.clear();
-  globalCooldownUntil = 0;
 }
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parseSecondsOrDateHeaderMs(rawHeader) {
-  if (!rawHeader || typeof rawHeader !== 'string') return NaN;
+function parseSecondsHeader(rawHeader) {
+  if (rawHeader === undefined || rawHeader === null) return null;
+  if (typeof rawHeader === 'number') {
+    return Number.isFinite(rawHeader) && rawHeader >= 0 ? rawHeader : null;
+  }
+  if (typeof rawHeader !== 'string') return null;
   const trimmed = rawHeader.trim();
-  if (!trimmed) return NaN;
+  if (!trimmed) return null;
   if (/^\d+(\.\d+)?$/.test(trimmed)) {
-    return parseFloat(trimmed) * 1000;
+    const val = parseFloat(trimmed);
+    return Number.isFinite(val) && val >= 0 ? val : null;
   }
   const dateMs = Date.parse(trimmed);
   if (!Number.isNaN(dateMs)) {
-    return Math.max(0, dateMs - Date.now());
+    return Math.max(0, (dateMs - Date.now()) / 1000);
   }
-  return NaN;
+  return null;
 }
 
-function parseRetryAfterInfo(res, bodyJson) {
-  const bodyRetry = bodyJson && typeof bodyJson.retry_after === 'number'
-    ? bodyJson.retry_after * 1000
-    : bodyJson && typeof bodyJson.retry_after === 'string'
-      ? parseFloat(bodyJson.retry_after) * 1000
-      : NaN;
-
-  if (!Number.isNaN(bodyRetry) && bodyRetry >= 0) {
-    return { rawMs: Math.round(bodyRetry), hasExplicit: true, isGlobal: Boolean(bodyJson?.global) };
+async function read429BodyJson(res) {
+  try {
+    if (typeof res?.text === 'function') {
+      const raw = await res.text();
+      if (!raw || !raw.trim()) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    }
+    if (typeof res?.json === 'function') {
+      const parsed = await res.json();
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    }
+  } catch {
+    return null;
   }
-
-  const resetAfterHdr = parseSecondsOrDateHeaderMs(res?.headers?.get?.('x-ratelimit-reset-after'));
-  if (!Number.isNaN(resetAfterHdr) && resetAfterHdr >= 0) {
-    return {
-      rawMs: Math.round(resetAfterHdr),
-      hasExplicit: true,
-      isGlobal: res?.headers?.get?.('x-ratelimit-global') === 'true',
-    };
-  }
-
-  const retryHdr = parseSecondsOrDateHeaderMs(res?.headers?.get?.('retry-after'));
-  if (!Number.isNaN(retryHdr) && retryHdr >= 0) {
-    return {
-      rawMs: Math.round(retryHdr),
-      hasExplicit: true,
-      isGlobal: res?.headers?.get?.('x-ratelimit-global') === 'true',
-    };
-  }
-
-  return { rawMs: NaN, hasExplicit: false, isGlobal: false };
+  return null;
 }
 
-function recordBucketCooldown(url, res, extraCooldownMs = 0, isGlobal = false) {
-  const remaining = res?.headers?.get?.('x-ratelimit-remaining');
-  const resetAfterMs = parseSecondsOrDateHeaderMs(res?.headers?.get?.('x-ratelimit-reset-after'));
-
-  let delayMs = extraCooldownMs;
-  if (remaining === '0' && !Number.isNaN(resetAfterMs) && resetAfterMs > 0) {
-    delayMs = Math.max(delayMs, Math.round(resetAfterMs));
+function parse429WaitSeconds(res, bodyJson) {
+  // 1. Primary: Retry-After header (seconds)
+  const hdrVal = parseSecondsHeader(res?.headers?.get?.('retry-after'));
+  if (hdrVal !== null) {
+    return hdrVal;
   }
-  if (delayMs <= 0) return;
 
-  const until = Date.now() + delayMs;
-  if (isGlobal || res?.headers?.get?.('x-ratelimit-global') === 'true') {
-    globalCooldownUntil = Math.max(globalCooldownUntil, until);
-  } else {
-    const prev = webhookCooldowns.get(url) || 0;
-    webhookCooldowns.set(url, Math.max(prev, until));
+  // 2. Fallback: JSON retry_after field (seconds)
+  if (bodyJson && (typeof bodyJson.retry_after === 'number' || typeof bodyJson.retry_after === 'string')) {
+    const jsonVal = parseSecondsHeader(bodyJson.retry_after);
+    if (jsonVal !== null) {
+      return jsonVal;
+    }
   }
+
+  // 3. Fallback: 60 seconds if neither can be parsed
+  return 60;
 }
 
 function enqueueForWebhook(key, taskFn) {
@@ -295,13 +283,16 @@ function enqueueForWebhook(key, taskFn) {
 }
 
 /**
- * Posts a Discord webhook payload safely through a per-webhook FIFO queue with
- * Retry-After + X-RateLimit-Reset-After cooldown tracking and exponential backoff.
- * Never throws; returns structured result `{ ok, status, disableConfig, rateLimited, retryAfterSeconds, error, attempts }`.
+ * Posts a Discord webhook payload safely through a per-webhook FIFO queue.
+ * Never throws; returns structured result `{ ok, status, kind, retryAfterSeconds, disableConfig, rateLimited, error, attempts }`.
+ * On HTTP 429:
+ * - Parses wait from Retry-After header (seconds), then JSON retry_after, then 60s.
+ * - kind is 'blocked' for non-JSON/HTML responses, 'rate_limited' for JSON responses.
+ * - Retries at most once, and ONLY when wait <= 5 seconds; otherwise returns immediately without sleeping.
  *
  * @param {string} url
  * @param {{ content: string, allowedMentionsUsers?: string[] }} payload
- * @param {{ fetchImpl?: Function, sleepImpl?: Function, timeoutMs?: number, maxRetries?: number, baseBackoffMs?: number, maxRetryWaitMs?: number }} [options]
+ * @param {{ fetchImpl?: Function, sleepImpl?: Function, timeoutMs?: number }} [options]
  */
 export async function postDiscordWebhook(url, payload, options = {}) {
   const validatedUrl = validateDiscordWebhookUrl(url);
@@ -309,6 +300,8 @@ export async function postDiscordWebhook(url, payload, options = {}) {
     return {
       ok: false,
       status: 0,
+      kind: 'invalid_url',
+      retryAfterSeconds: null,
       disableConfig: false,
       rateLimited: false,
       attempts: 0,
@@ -319,9 +312,6 @@ export async function postDiscordWebhook(url, payload, options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const sleepImpl = options.sleepImpl || defaultSleep;
   const timeoutMs = options.timeoutMs ?? 8000;
-  const maxRetries = Math.max(0, options.maxRetries ?? 1);
-  const baseBackoffMs = Math.max(100, options.baseBackoffMs ?? 1000);
-  const maxRetryWaitMs = Math.max(1000, options.maxRetryWaitMs ?? (maxRetries > 1 ? 30000 : 15000));
 
   const allowedUsers = [...new Set(
     (Array.isArray(payload?.allowedMentionsUsers) ? payload.allowedMentionsUsers : [])
@@ -342,16 +332,7 @@ export async function postDiscordWebhook(url, payload, options = {}) {
   });
 
   return enqueueForWebhook(validatedUrl, async () => {
-    // Respect active global or per-webhook bucket cooldown before issuing the first request
-    const cooldownTarget = Math.max(globalCooldownUntil, webhookCooldowns.get(validatedUrl) || 0);
-    const remainingCooldownMs = cooldownTarget - Date.now();
-    if (remainingCooldownMs > 0) {
-      await sleepImpl(Math.min(maxRetryWaitMs, remainingCooldownMs));
-    }
-
-    const totalAttempts = maxRetries + 1;
-
-    for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
@@ -374,6 +355,8 @@ export async function postDiscordWebhook(url, payload, options = {}) {
           return {
             ok: false,
             status: res.status || 302,
+            kind: 'redirect_rejected',
+            retryAfterSeconds: null,
             disableConfig: false,
             rateLimited: false,
             attempts: attempt,
@@ -382,10 +365,11 @@ export async function postDiscordWebhook(url, payload, options = {}) {
         }
 
         if (res.status >= 200 && res.status < 300) {
-          recordBucketCooldown(validatedUrl, res);
           return {
             ok: true,
             status: res.status,
+            kind: null,
+            retryAfterSeconds: null,
             disableConfig: false,
             rateLimited: false,
             attempts: attempt,
@@ -397,6 +381,8 @@ export async function postDiscordWebhook(url, payload, options = {}) {
           return {
             ok: false,
             status: res.status,
+            kind: `http_${res.status}`,
+            retryAfterSeconds: null,
             disableConfig: true,
             rateLimited: false,
             attempts: attempt,
@@ -405,48 +391,47 @@ export async function postDiscordWebhook(url, payload, options = {}) {
         }
 
         if (res.status === 429) {
-          let bodyJson = null;
-          try {
-            bodyJson = await res.json();
-          } catch {
-            bodyJson = null;
-          }
+          const bodyJson = await read429BodyJson(res);
+          const kind = bodyJson ? 'rate_limited' : 'blocked';
+          const rawWaitSeconds = parse429WaitSeconds(res, bodyJson);
+          const retryAfterSeconds = Math.max(1, Math.ceil(rawWaitSeconds));
+          const xRateLimitScope = res?.headers?.get?.('x-ratelimit-scope') || null;
+          const xRateLimitBucket = res?.headers?.get?.('x-ratelimit-bucket') || null;
 
-          const { rawMs, hasExplicit, isGlobal } = parseRetryAfterInfo(res, bodyJson);
-          const exponentialMs = baseBackoffMs * (2 ** (attempt - 1));
-          const computedWaitMs = hasExplicit
-            ? Math.min(maxRetryWaitMs, attempt === 1 ? rawMs : Math.max(rawMs, exponentialMs))
-            : Math.min(maxRetryWaitMs, exponentialMs);
+          // Log only safe metadata (never URL, token, or response body)
+          logger.warn('Discord webhook 429 response', {
+            status: 429,
+            kind,
+            retryAfterSeconds,
+            'X-RateLimit-Scope': xRateLimitScope,
+            'X-RateLimit-Bucket': xRateLimitBucket,
+          });
 
-          recordBucketCooldown(validatedUrl, res, computedWaitMs, isGlobal);
-
-          if (attempt <= maxRetries) {
-            await sleepImpl(computedWaitMs);
+          // Retry once ONLY when wait is 5 seconds or less; otherwise do not wait inside the request
+          if (attempt === 1 && rawWaitSeconds <= 5) {
+            await sleepImpl(Math.round(rawWaitSeconds * 1000));
             continue;
           }
 
-          const retryAfterSeconds = Math.max(1, Math.ceil((hasExplicit ? rawMs : computedWaitMs) / 1000));
           return {
             ok: false,
             status: 429,
+            kind,
+            retryAfterSeconds,
             disableConfig: false,
             rateLimited: true,
-            retryAfterSeconds,
             attempts: attempt,
-            error: `Discord webhook rate limited (429) after retry. Retry in ~${retryAfterSeconds}s.`,
+            error: kind === 'blocked'
+              ? 'Discord has temporarily blocked requests from this network.'
+              : `Discord asked us to wait ${retryAfterSeconds} seconds`,
           };
-        }
-
-        // Transient 5xx errors retry with exponential backoff when retries remain
-        if (res.status >= 500 && attempt <= maxRetries && maxRetries > 1) {
-          const backoffMs = Math.min(maxRetryWaitMs, baseBackoffMs * (2 ** (attempt - 1)));
-          await sleepImpl(backoffMs);
-          continue;
         }
 
         return {
           ok: false,
           status: res.status,
+          kind: `http_${res.status}`,
+          retryAfterSeconds: null,
           disableConfig: false,
           rateLimited: false,
           attempts: attempt,
@@ -454,11 +439,6 @@ export async function postDiscordWebhook(url, payload, options = {}) {
         };
       } catch (err) {
         clearTimeout(timer);
-        if (attempt <= maxRetries && maxRetries > 1) {
-          const backoffMs = Math.min(maxRetryWaitMs, baseBackoffMs * (2 ** (attempt - 1)));
-          await sleepImpl(backoffMs);
-          continue;
-        }
         const safeErrMsg = scrubDiscordSecrets(
           err?.name === 'AbortError'
             ? `Discord webhook request timed out after ${timeoutMs}ms.`
@@ -468,6 +448,8 @@ export async function postDiscordWebhook(url, payload, options = {}) {
         return {
           ok: false,
           status: 0,
+          kind: err?.name === 'AbortError' ? 'timeout' : 'network_error',
+          retryAfterSeconds: null,
           disableConfig: false,
           rateLimited: false,
           attempts: attempt,
@@ -479,10 +461,12 @@ export async function postDiscordWebhook(url, payload, options = {}) {
     return {
       ok: false,
       status: 429,
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
       disableConfig: false,
       rateLimited: true,
-      attempts: totalAttempts,
-      error: 'Discord webhook rate limited (429).',
+      attempts: 2,
+      error: 'Discord asked us to wait 60 seconds',
     };
   });
 }

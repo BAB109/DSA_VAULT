@@ -44,7 +44,7 @@ async function api(path, options = {}, token = null, fetchFn = globalThis.fetch)
   } catch {
     data = null;
   }
-  return { status: res.status, data, rawText };
+  return { status: res.status, data, rawText, headers: res.headers };
 }
 
 async function registerUser(username, fetchFn) {
@@ -81,6 +81,9 @@ function fakeResponse(status, jsonBody = {}, extra = {}) {
     json: extra.throwJson
       ? async () => { throw new Error('Unexpected HTML body'); }
       : async () => jsonBody,
+    text: extra.throwJson
+      ? async () => (extra.rawBody !== undefined ? String(extra.rawBody) : '<html><body>Rate limited / Blocked</body></html>')
+      : async () => (extra.rawBody !== undefined ? String(extra.rawBody) : JSON.stringify(jsonBody ?? {})),
   };
 }
 
@@ -199,8 +202,13 @@ async function runTests() {
     assert.strictEqual(decryptWebhookUrl(enc2), SECRET_URL_1);
 
     // -------------------------------------------------------------------------
-    // Test c: 429 retry once; 401/404 signal disableConfig without throwing
+    // Test c: 429 handling (Retry-After header, retry_after JSON fallback, 60s default,
+    // HTML blocked vs JSON rate_limited, retry <= 5s once, no sleep > 5s, safe logs);
+    // 401/404 signal disableConfig without throwing
     // -------------------------------------------------------------------------
+    resetDiscordRateLimitState();
+
+    // 1) JSON retry_after <= 5s (no Retry-After header) -> sleeps once & retries once
     let calls429Ok = 0;
     const sleeps = [];
     const retryOkRes = await postDiscordWebhook(
@@ -219,7 +227,9 @@ async function runTests() {
     assert.strictEqual(calls429Ok, 2);
     assert.deepStrictEqual(sleeps, [250]);
 
+    // 2) Still 429 on retry (JSON retry_after <= 5s) -> retries AT MOST ONCE then returns rate_limited
     let calls429Fail = 0;
+    const failSleeps = [];
     const retryFailRes = await postDiscordWebhook(
       SECRET_URL_1,
       { content: 'Retry fail test' },
@@ -228,13 +238,137 @@ async function runTests() {
           calls429Fail++;
           return fakeResponse(429, { retry_after: 0.1 });
         },
-        sleepImpl: async () => {},
+        sleepImpl: async (ms) => { failSleeps.push(ms); },
       }
     );
     assert.strictEqual(retryFailRes.ok, false);
-    assert.strictEqual(retryFailRes.rateLimited, true);
-    assert.strictEqual(calls429Fail, 2, '429 must retry once then give up');
+    assert.strictEqual(retryFailRes.status, 429);
+    assert.strictEqual(retryFailRes.kind, 'rate_limited');
+    assert.strictEqual(retryFailRes.retryAfterSeconds, 1);
+    assert.strictEqual(retryFailRes.disableConfig, false);
+    assert.strictEqual(calls429Fail, 2, '429 <= 5s must retry at most once then give up');
+    assert.strictEqual(failSleeps.length, 1);
 
+    // 3) Retry-After header takes priority over JSON retry_after (e.g. header 2s overrides JSON 40s)
+    const hdrSleeps = [];
+    let hdrAttempts = 0;
+    const hdrPriorityRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'Header priority' },
+      {
+        fetchImpl: async () => {
+          hdrAttempts++;
+          if (hdrAttempts === 1) {
+            return fakeResponse(429, { retry_after: 40 }, { retryAfter: '2' });
+          }
+          return fakeResponse(204);
+        },
+        sleepImpl: async (ms) => { hdrSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(hdrPriorityRes.ok, true);
+    assert.strictEqual(hdrAttempts, 2);
+    assert.deepStrictEqual(hdrSleeps, [2000], 'Retry-After header (2s) must take priority over JSON retry_after (40s)');
+
+    // 4) Wait > 5s: do NOT wait inside request and do NOT retry
+    const longSleeps = [];
+    let longAttempts = 0;
+    const longRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'Long wait no sleep' },
+      {
+        fetchImpl: async () => {
+          longAttempts++;
+          return fakeResponse(
+            429,
+            { retry_after: 15, message: 'SECRET_BODY_SHOULD_NOT_LOG' },
+            {
+              retryAfter: '12',
+              headers: {
+                'x-ratelimit-scope': 'shared',
+                'x-ratelimit-bucket': 'bucket_long_12',
+              },
+            }
+          );
+        },
+        sleepImpl: async (ms) => { longSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(longRes.ok, false);
+    assert.strictEqual(longRes.status, 429);
+    assert.strictEqual(longRes.kind, 'rate_limited');
+    assert.strictEqual(longRes.retryAfterSeconds, 12);
+    assert.strictEqual(longRes.disableConfig, false);
+    assert.strictEqual(longAttempts, 1, 'Must NOT retry inside request when wait > 5s');
+    assert.deepStrictEqual(longSleeps, [], 'Must NOT sleep inside request when wait > 5s');
+
+    // Verify 429 log metadata (status, kind, retryAfterSeconds, X-RateLimit-Scope, X-RateLimit-Bucket) and no body/URL leaks
+    const logLine12 = capturedLogs.find((l) => l.includes('bucket_long_12'));
+    assert.ok(logLine12, '429 must log X-RateLimit-Bucket');
+    assert.ok(logLine12.includes('429'));
+    assert.ok(logLine12.includes('rate_limited'));
+    assert.ok(logLine12.includes('12'));
+    assert.ok(logLine12.includes('shared'));
+    assert.ok(!logLine12.includes('SECRET_BODY_SHOULD_NOT_LOG'), '429 log must never include response body');
+    assert.ok(!logLine12.includes('SecretTokA'), '429 log must never include webhook token');
+
+    // 5) Non-JSON (HTML) 429 with unparseable/missing headers -> kind 'blocked', default 60s wait, no retry/sleep (> 5s)
+    const htmlSleeps = [];
+    let htmlAttempts = 0;
+    const htmlBlockedRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'HTML block test' },
+      {
+        fetchImpl: async () => {
+          htmlAttempts++;
+          return fakeResponse(429, null, {
+            throwJson: true,
+            rawBody: '<html><title>Access denied | HTML_SECRET_BODY</title></html>',
+            headers: {
+              'x-ratelimit-scope': 'global',
+              'x-ratelimit-bucket': 'cf_html_bucket',
+            },
+          });
+        },
+        sleepImpl: async (ms) => { htmlSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(htmlBlockedRes.ok, false);
+    assert.strictEqual(htmlBlockedRes.status, 429);
+    assert.strictEqual(htmlBlockedRes.kind, 'blocked');
+    assert.strictEqual(htmlBlockedRes.retryAfterSeconds, 60, 'Unparseable 429 wait must fall back to 60s');
+    assert.strictEqual(htmlBlockedRes.disableConfig, false);
+    assert.strictEqual(htmlAttempts, 1);
+    assert.deepStrictEqual(htmlSleeps, []);
+    const htmlLog = capturedLogs.find((l) => l.includes('cf_html_bucket'));
+    assert.ok(htmlLog && htmlLog.includes('blocked') && htmlLog.includes('60'));
+    assert.ok(!htmlLog.includes('HTML_SECRET_BODY'));
+
+    // 6) Non-JSON 429 with short Retry-After <= 5s retries at most once (never > 1)
+    let htmlShortAttempts = 0;
+    const htmlShortSleeps = [];
+    const htmlShortRes = await postDiscordWebhook(
+      SECRET_URL_1,
+      { content: 'HTML short retry' },
+      {
+        fetchImpl: async () => {
+          htmlShortAttempts++;
+          return fakeResponse(429, null, {
+            throwJson: true,
+            rawBody: '<html>short block</html>',
+            retryAfter: '1',
+          });
+        },
+        sleepImpl: async (ms) => { htmlShortSleeps.push(ms); },
+      }
+    );
+    assert.strictEqual(htmlShortRes.ok, false);
+    assert.strictEqual(htmlShortRes.kind, 'blocked');
+    assert.strictEqual(htmlShortRes.retryAfterSeconds, 1);
+    assert.strictEqual(htmlShortAttempts, 2, 'Never retry more than once');
+    assert.deepStrictEqual(htmlShortSleeps, [1000]);
+
+    // 7) 401 and 404 signal disableConfig
     const res404 = await postDiscordWebhook(
       SECRET_URL_1,
       { content: 'Not found' },
@@ -251,57 +385,12 @@ async function runTests() {
     assert.strictEqual(res401.ok, false);
     assert.strictEqual(res401.disableConfig, true);
 
-    // Test c2: Long Retry-After (>10s), HTML 429 header fallback, exponential backoff, & FIFO queue
-    resetDiscordRateLimitState();
-
-    // 1) Long Retry-After (15s) honored up to maxRetryWaitMs (30s) instead of clamping at 10s
-    const longSleeps = [];
-    let longAttempts = 0;
-    const longRes = await postDiscordWebhook(
-      SECRET_URL_1,
-      { content: 'Long retry_after' },
-      {
-        maxRetries: 1,
-        maxRetryWaitMs: 30000,
-        fetchImpl: async () => {
-          longAttempts++;
-          if (longAttempts === 1) return fakeResponse(429, { retry_after: 15 });
-          return fakeResponse(204);
-        },
-        sleepImpl: async (ms) => { longSleeps.push(ms); },
-      }
-    );
-    assert.strictEqual(longRes.ok, true);
-    assert.deepStrictEqual(longSleeps, [15000]);
-
-    // 2) Non-JSON Cloudflare HTML 429 + missing header uses exponential backoff across maxRetries=3
-    resetDiscordRateLimitState();
-    const expSleeps = [];
-    let expAttempts = 0;
-    const expRes = await postDiscordWebhook(
-      SECRET_URL_1,
-      { content: 'Exp backoff' },
-      {
-        maxRetries: 3,
-        baseBackoffMs: 1000,
-        fetchImpl: async () => {
-          expAttempts++;
-          if (expAttempts <= 3) return fakeResponse(429, null, { throwJson: true });
-          return fakeResponse(204);
-        },
-        sleepImpl: async (ms) => { expSleeps.push(ms); },
-      }
-    );
-    assert.strictEqual(expRes.ok, true);
-    assert.strictEqual(expAttempts, 4);
-    assert.deepStrictEqual(expSleeps, [1000, 2000, 4000]);
-
-    // 3) Per-webhook FIFO queue serializes concurrent requests + proactive X-RateLimit-Remaining: 0 cooldown
+    // 8) Per-webhook FIFO queue serializes concurrent requests safely without unnecessary artificial waits
     resetDiscordRateLimitState();
     let inFlight = 0;
     let maxInFlight = 0;
     const queueOrder = [];
-    const proactiveSleeps = [];
+    const queueSleeps = [];
     const q1 = postDiscordWebhook(
       SECRET_URL_1,
       { content: 'First' },
@@ -312,14 +401,9 @@ async function runTests() {
           queueOrder.push(JSON.parse(opts.body).content);
           await new Promise((r) => setTimeout(r, 15));
           inFlight--;
-          return fakeResponse(204, {}, {
-            headers: {
-              'x-ratelimit-remaining': '0',
-              'x-ratelimit-reset-after': '1.5',
-            },
-          });
+          return fakeResponse(204);
         },
-        sleepImpl: async (ms) => { proactiveSleeps.push(ms); },
+        sleepImpl: async (ms) => { queueSleeps.push(ms); },
       }
     );
     const q2 = postDiscordWebhook(
@@ -333,14 +417,14 @@ async function runTests() {
           inFlight--;
           return fakeResponse(204);
         },
-        sleepImpl: async (ms) => { proactiveSleeps.push(ms); },
+        sleepImpl: async (ms) => { queueSleeps.push(ms); },
       }
     );
     const [qr1, qr2] = await Promise.all([q1, q2]);
     assert.strictEqual(qr1.ok && qr2.ok, true);
     assert.strictEqual(maxInFlight, 1, 'Concurrent sends to same webhook must serialize through FIFO queue');
     assert.deepStrictEqual(queueOrder, ['First', 'Second']);
-    assert.ok(proactiveSleeps.length === 1 && proactiveSleeps[0] >= 1200 && proactiveSleeps[0] <= 1500, 'Second request must wait for X-RateLimit-Reset-After');
+    assert.deepStrictEqual(queueSleeps, []);
     resetDiscordRateLimitState();
 
     // -------------------------------------------------------------------------
@@ -606,13 +690,30 @@ async function runTests() {
     const logsBeforeJob = (await pool.query('SELECT * FROM tracker_notification_log WHERE tracker_id = $1', [trackerId])).rows;
     assert.strictEqual(logsBeforeJob.length, 0, 'Preview must create zero log rows');
 
-    // Test /discord/test endpoint
+    // Test /discord/test endpoint + 30s per-tracker cooldown + preview never throttled
     const testRouteRes = await api(`/admin/trackers/${trackerId}/discord/test`, { method: 'POST' }, adminJwt, origFetch);
     assert.strictEqual(testRouteRes.status, 200);
     assert.strictEqual(routeFetches.length, 1);
     assert.strictEqual(routeFetches[0].body.content, 'Test message from DSA Vault');
     assert.strictEqual(routeFetches[0].body.flags, 4);
     assert.deepStrictEqual(routeFetches[0].body.allowed_mentions, { parse: [], users: [] });
+
+    // Immediate second test within 30s returns 429 with Retry-After header & calls zero Discord fetches
+    const cooldownRes = await api(`/admin/trackers/${trackerId}/discord/test`, { method: 'POST' }, adminJwt, origFetch);
+    assert.strictEqual(cooldownRes.status, 429, 'Second /discord/test within 30s must return 429');
+    const cooldownHdr = Number(cooldownRes.headers.get('retry-after'));
+    assert.ok(cooldownHdr >= 1 && cooldownHdr <= 30, `Expected Retry-After header 1..30, got ${cooldownHdr}`);
+    assert.strictEqual(routeFetches.length, 1, 'Server cooldown must block before calling Discord');
+
+    // Preview still returns 200 during cooldown and sends nothing
+    const previewDuringCooldown = await api(
+      `/admin/trackers/${trackerId}/discord/preview?now=${encodeURIComponent(laInstantMorning.toISOString())}`,
+      {},
+      adminJwt,
+      origFetch
+    );
+    assert.strictEqual(previewDuringCooldown.status, 200, 'Preview must have no cooldown');
+    assert.strictEqual(routeFetches.length, 1, 'Preview must send zero Discord requests');
 
     globalThis.fetch = origFetch;
 
@@ -786,10 +887,13 @@ async function runTests() {
     assert.ok(jobSleeps.filter((ms) => ms >= 1000).length >= 2, 'Posts across multiple trackers must space >= 1000ms');
 
     // Verify 404 disabled trkFail404Id & did not touch trkOk1Id
-    const f404After = (await pool.query('SELECT enabled FROM tracker_discord WHERE tracker_id = $1', [trkFail404Id])).rows[0];
+    const f404After = (await pool.query('SELECT enabled, last_error FROM tracker_discord WHERE tracker_id = $1', [trkFail404Id])).rows[0];
     assert.strictEqual(f404After.enabled, false, '404 must auto-disable tracker_discord.enabled');
-    const ok1After = (await pool.query('SELECT enabled FROM tracker_discord WHERE tracker_id = $1', [trkOk1Id])).rows[0];
+    assert.strictEqual(f404After.last_error, 'http_404');
+    const ok1After = (await pool.query('SELECT enabled, retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1', [trkOk1Id])).rows[0];
     assert.strictEqual(ok1After.enabled, true);
+    assert.strictEqual(ok1After.retry_after_at, null);
+    assert.strictEqual(ok1After.last_error, null);
 
     const f404Log = (await pool.query('SELECT status, error FROM tracker_notification_log WHERE tracker_id = $1', [trkFail404Id])).rows[0];
     assert.strictEqual(f404Log.status, 'failed');
@@ -801,6 +905,135 @@ async function runTests() {
       [[trkArchId, trkOffId, trkEmptyId, trkDiscOffId]]
     )).rows;
     assert.strictEqual(skipLogs.length, 0);
+
+    // -------------------------------------------------------------------------
+    // Test j2: Job backoff on 429 rate_limited & HTML blocked, skip until retry_after_at,
+    // recover on subsequent run (posted at most once), never disable config, & admin route 429 passthrough
+    // -------------------------------------------------------------------------
+    const trkRateId = await createSimpleTracker(`RL429_${suffix.toUpperCase()}`, { url: SECRET_URL_1 });
+    const trkBlockId = await createSimpleTracker(`BL429_${suffix.toUpperCase()}`, { url: SECRET_URL_2 });
+
+    // Disable earlier ok1/f404 aren't interfering; trkOk1 already sent for dec15Str so won't re-send
+    let rlPhaseCalls = 0;
+    let blPhaseCalls = 0;
+    const phase1Urls = [];
+    const r429Phase1 = await runDailyNotifications({
+      now: dec15Utc,
+      discordFetch: async (url) => {
+        phase1Urls.push(url);
+        if (url === SECRET_URL_1) {
+          rlPhaseCalls++;
+          return fakeResponse(429, { retry_after: 120 }, { retryAfter: '120' });
+        }
+        if (url === SECRET_URL_2) {
+          blPhaseCalls++;
+          return fakeResponse(429, null, { throwJson: true, rawBody: '<html>Cloudflare Block</html>' });
+        }
+        return fakeResponse(204);
+      },
+      discordSleep: async () => {},
+    });
+    assert.strictEqual(r429Phase1.ok, true);
+    assert.strictEqual(rlPhaseCalls, 1, 'rate_limited (>5s) must not retry inside request');
+    assert.strictEqual(blPhaseCalls, 1, 'blocked (default 60s) must not retry inside request');
+
+    // Neither tracker should have a tracker_notification_log row yet, and enabled must stay true!
+    const backoffLogs1 = (await pool.query(
+      'SELECT tracker_id FROM tracker_notification_log WHERE tracker_id = ANY($1)',
+      [[trkRateId, trkBlockId]]
+    )).rows;
+    assert.strictEqual(backoffLogs1.length, 0, '429/blocked must NOT write tracker_notification_log row');
+
+    const tdRate1 = (await pool.query('SELECT enabled, retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1', [trkRateId])).rows[0];
+    assert.strictEqual(tdRate1.enabled, true, '429 rate_limited must NEVER disable tracker_discord');
+    assert.strictEqual(tdRate1.last_error, 'rate_limited');
+    assert.strictEqual(new Date(tdRate1.retry_after_at).getTime(), dec15Utc.getTime() + 120 * 1000);
+
+    const tdBlock1 = (await pool.query('SELECT enabled, retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1', [trkBlockId])).rows[0];
+    assert.strictEqual(tdBlock1.enabled, true, '429 blocked must NEVER disable tracker_discord');
+    assert.strictEqual(tdBlock1.last_error, 'blocked');
+    assert.ok(
+      new Date(tdBlock1.retry_after_at).getTime() >= dec15Utc.getTime() + 15 * 60 * 1000,
+      'blocked must back off for at least 15 minutes'
+    );
+
+    // Run at +60s -> both still before retry_after_at -> both skipped!
+    let callsAt60s = 0;
+    await runDailyNotifications({
+      now: new Date(dec15Utc.getTime() + 60 * 1000),
+      discordFetch: async () => { callsAt60s++; return fakeResponse(204); },
+      discordSleep: async () => {},
+    });
+    assert.strictEqual(callsAt60s, 0, 'Trackers in backoff must be skipped before retry_after_at');
+
+    // Run at +180s -> trkRateId (120s) recovers and posts ONCE; trkBlockId (900s) is still skipped!
+    const urlsAt180s = [];
+    await runDailyNotifications({
+      now: new Date(dec15Utc.getTime() + 180 * 1000),
+      discordFetch: async (url) => { urlsAt180s.push(url); return fakeResponse(204); },
+      discordSleep: async () => {},
+    });
+    assert.strictEqual(urlsAt180s.length, 1);
+    assert.strictEqual(urlsAt180s[0], SECRET_URL_1, 'Only trkRateId should retry at +180s');
+    const tdRateAfterOk = (await pool.query('SELECT retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1', [trkRateId])).rows[0];
+    assert.strictEqual(tdRateAfterOk.retry_after_at, null);
+    assert.strictEqual(tdRateAfterOk.last_error, null);
+
+    // Run at +16m -> trkBlockId recovers and posts ONCE; trkRateId stays idempotent (still 1 log row)!
+    const urlsAt16m = [];
+    await runDailyNotifications({
+      now: new Date(dec15Utc.getTime() + 16 * 60 * 1000),
+      discordFetch: async (url) => { urlsAt16m.push(url); return fakeResponse(204); },
+      discordSleep: async () => {},
+    });
+    assert.strictEqual(urlsAt16m.length, 1);
+    assert.strictEqual(urlsAt16m[0], SECRET_URL_2, 'Only trkBlockId should retry after 15m backoff');
+
+    const sentLogsRate = (await pool.query(
+      `SELECT status FROM tracker_notification_log WHERE tracker_id = $1 AND local_date = $2::date AND kind = 'morning'`,
+      [trkRateId, dec15Str]
+    )).rows;
+    const sentLogsBlock = (await pool.query(
+      `SELECT status FROM tracker_notification_log WHERE tracker_id = $1 AND local_date = $2::date AND kind = 'morning'`,
+      [trkBlockId, dec15Str]
+    )).rows;
+    assert.strictEqual(sentLogsRate.length, 1);
+    assert.strictEqual(sentLogsRate[0].status, 'sent');
+    assert.strictEqual(sentLogsBlock.length, 1);
+    assert.strictEqual(sentLogsBlock[0].status, 'sent');
+
+    // Admin /discord/test route passthrough when Discord returns 429 (on fresh tracker trkRateId with no prior /test call)
+    globalThis.fetch = async (url, opts) => {
+      if (typeof url === 'string' && url.includes('discord')) {
+        return fakeResponse(
+          429,
+          { retry_after: 25, message: 'DISCORD_RAW_BODY_DO_NOT_LEAK' },
+          { retryAfter: '25' }
+        );
+      }
+      return origFetch(url, opts);
+    };
+    const test429Res = await api(`/admin/trackers/${trkRateId}/discord/test`, { method: 'POST' }, adminJwt, origFetch);
+    globalThis.fetch = origFetch;
+    assert.strictEqual(test429Res.status, 429);
+    assert.strictEqual(test429Res.data.message, 'Discord asked us to wait 25 seconds');
+    assert.strictEqual(test429Res.data.retryAfterSeconds, 25);
+    assert.strictEqual(test429Res.data.kind, 'rate_limited');
+    assert.ok(!test429Res.rawText.includes('DISCORD_RAW_BODY_DO_NOT_LEAK'));
+    assert.ok(!test429Res.rawText.includes('SecretTokA'));
+    assert.strictEqual(Number(test429Res.headers.get('retry-after')), 25);
+
+    const tdRateAfterAdmin429 = (await pool.query('SELECT enabled, retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1', [trkRateId])).rows[0];
+    assert.strictEqual(tdRateAfterAdmin429.enabled, true, 'Admin test 429 must never disable webhook');
+    assert.strictEqual(tdRateAfterAdmin429.last_error, 'rate_limited');
+    assert.ok(tdRateAfterAdmin429.retry_after_at !== null);
+
+    // Admin GET exposes retryAfterAt and lastError without secrets
+    const getAfter429 = await api(`/admin/trackers/${trkRateId}/discord`, {}, adminJwt, origFetch);
+    assert.strictEqual(getAfter429.status, 200);
+    assert.strictEqual(getAfter429.data.lastError, 'rate_limited');
+    assert.ok(Boolean(getAfter429.data.retryAfterAt));
+    assert.ok(!getAfter429.rawText.includes('SecretTokA'));
 
     // -------------------------------------------------------------------------
     // Test j: Deleting tracker cascades tracker_discord & tracker_notification_log

@@ -129,17 +129,9 @@ const refreshLimiter = rateLimit({
   },
 });
 
-// Rate limiter for manual Discord webhook test triggers: max 6 per minute per IP
-const discordTestLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 6,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    error: 'TOO_MANY_REQUESTS',
-    message: 'Too many Discord test requests. Please wait a minute before trying again.',
-  },
-});
+// Per-tracker server-side cooldown (30s) for manual Discord test triggers
+const DISCORD_TEST_COOLDOWN_MS = 30 * 1000;
+const trackerTestCooldowns = new Map(); // trackerId -> expiresAtMs
 
 // ------------------------------------------------------------------------------
 // POST /api/admin/refresh
@@ -1154,7 +1146,8 @@ router.get('/trackers/:id/discord', async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT webhook_url_enc, enabled, morning_time::text AS morning_time,
-              evening_time::text AS evening_time, show_progress, updated_at
+              evening_time::text AS evening_time, show_progress,
+              retry_after_at, last_error, updated_at
        FROM tracker_discord
        WHERE tracker_id = $1`,
       [trackerId]
@@ -1169,6 +1162,8 @@ router.get('/trackers/:id/discord', async (req, res) => {
         morningTime: '08:00',
         eveningTime: null,
         showProgress: false,
+        retryAfterAt: null,
+        lastError: null,
         encryptionAvailable,
       });
     }
@@ -1191,6 +1186,8 @@ router.get('/trackers/:id/discord', async (req, res) => {
       morningTime: normalizeTimeValue(row.morning_time, '08:00'),
       eveningTime: row.evening_time ? normalizeTimeValue(row.evening_time, null) : null,
       showProgress: Boolean(row.show_progress),
+      retryAfterAt: row.retry_after_at ? new Date(row.retry_after_at).toISOString() : null,
+      lastError: row.last_error || null,
       encryptionAvailable,
       updatedAt: row.updated_at,
     });
@@ -1290,18 +1287,24 @@ router.put('/trackers/:id/discord', async (req, res) => {
 
     const { rows: savedRows } = await pool.query(
       `INSERT INTO tracker_discord (
-         tracker_id, webhook_url_enc, enabled, morning_time, evening_time, show_progress, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4::time, $5::time, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+         tracker_id, webhook_url_enc, enabled, morning_time, evening_time, show_progress, retry_after_at, last_error, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4::time, $5::time, $6, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
        ON CONFLICT (tracker_id) DO UPDATE SET
          webhook_url_enc = EXCLUDED.webhook_url_enc,
          enabled = EXCLUDED.enabled,
          morning_time = EXCLUDED.morning_time,
          evening_time = EXCLUDED.evening_time,
          show_progress = EXCLUDED.show_progress,
+         retry_after_at = CASE WHEN $7 THEN NULL ELSE tracker_discord.retry_after_at END,
+         last_error = CASE WHEN $7 THEN NULL ELSE tracker_discord.last_error END,
          updated_at = CURRENT_TIMESTAMP
-       RETURNING enabled, morning_time::text AS morning_time, evening_time::text AS evening_time, show_progress, updated_at`,
-      [trackerId, nextEnc, nextEnabled, nextMorning, nextEvening, nextShowProgress]
+       RETURNING enabled, morning_time::text AS morning_time, evening_time::text AS evening_time, show_progress, retry_after_at, last_error, updated_at`,
+      [trackerId, nextEnc, nextEnabled, nextMorning, nextEvening, nextShowProgress, Boolean(hasNewWebhookInput)]
     );
+
+    if (hasNewWebhookInput) {
+      trackerTestCooldowns.delete(trackerId);
+    }
 
     await writeAuditLog(adminId, 'update_tracker_discord', trackerId, {
       configured: true,
@@ -1321,6 +1324,8 @@ router.put('/trackers/:id/discord', async (req, res) => {
       morningTime: normalizeTimeValue(saved.morning_time, '08:00'),
       eveningTime: saved.evening_time ? normalizeTimeValue(saved.evening_time, null) : null,
       showProgress: Boolean(saved.show_progress),
+      retryAfterAt: saved.retry_after_at ? new Date(saved.retry_after_at).toISOString() : null,
+      lastError: saved.last_error || null,
       encryptionAvailable: isDiscordEncryptionConfigured(),
       updatedAt: saved.updated_at,
     });
@@ -1347,6 +1352,7 @@ router.delete('/trackers/:id/discord', async (req, res) => {
     }
 
     const { rowCount } = await pool.query('DELETE FROM tracker_discord WHERE tracker_id = $1', [trackerId]);
+    trackerTestCooldowns.delete(trackerId);
     await writeAuditLog(adminId, 'delete_tracker_discord', trackerId, { removed: rowCount > 0 });
 
     return res.status(200).json({ configured: false, removed: rowCount > 0 });
@@ -1356,17 +1362,31 @@ router.delete('/trackers/:id/discord', async (req, res) => {
 });
 
 // ── POST /api/admin/trackers/:id/discord/test ─────────────────────────────────
-router.post('/trackers/:id/discord/test', discordTestLimiter, async (req, res) => {
+router.post('/trackers/:id/discord/test', async (req, res) => {
   const { id: trackerId } = req.params;
   const adminId = req.user.id;
   if (!isValidUUID(trackerId)) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'Tracker not found.' });
   }
 
+  // Per-tracker server-side cooldown (30s)
+  const nowMs = Date.now();
+  const cooldownUntilMs = trackerTestCooldowns.get(trackerId) || 0;
+  if (cooldownUntilMs > nowMs) {
+    const remainingSeconds = Math.max(1, Math.ceil((cooldownUntilMs - nowMs) / 1000));
+    res.setHeader('Retry-After', String(remainingSeconds));
+    return res.status(429).json({
+      error: 'TEST_COOLDOWN',
+      kind: 'cooldown',
+      message: `Please wait ${remainingSeconds} seconds before sending another test message.`,
+      retryAfterSeconds: remainingSeconds,
+    });
+  }
+
   let plainUrl = null;
   try {
     const { rows } = await pool.query(
-      'SELECT webhook_url_enc FROM tracker_discord WHERE tracker_id = $1',
+      'SELECT webhook_url_enc, retry_after_at, last_error FROM tracker_discord WHERE tracker_id = $1',
       [trackerId]
     );
     if (rows.length === 0) {
@@ -1377,46 +1397,93 @@ router.post('/trackers/:id/discord/test', discordTestLimiter, async (req, res) =
     }
 
     plainUrl = decryptWebhookUrl(rows[0].webhook_url_enc);
-    const sendRes = await postDiscordWebhook(
-      plainUrl,
-      { content: 'Test message from DSA Vault' },
-      { maxRetries: 3, baseBackoffMs: 1000, maxRetryWaitMs: 30000 }
-    );
+    trackerTestCooldowns.set(trackerId, Date.now() + DISCORD_TEST_COOLDOWN_MS);
+    const sendRes = await postDiscordWebhook(plainUrl, { content: 'Test message from DSA Vault' });
 
     if (!sendRes.ok) {
-      if (sendRes.disableConfig) {
+      if (sendRes.status === 429 || sendRes.rateLimited) {
+        const retrySec = sendRes.retryAfterSeconds || 60;
+        const kind = sendRes.kind || 'rate_limited';
+        const waitForDbSec = kind === 'blocked' ? Math.max(900, retrySec) : retrySec;
+        const retryAfterAt = new Date(Date.now() + waitForDbSec * 1000).toISOString();
+
         await pool.query(
-          'UPDATE tracker_discord SET enabled = false, updated_at = CURRENT_TIMESTAMP WHERE tracker_id = $1',
-          [trackerId]
+          `UPDATE tracker_discord
+           SET retry_after_at = $2::timestamptz,
+               last_error = $3,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId, retryAfterAt, kind]
         );
-      }
-      const safeErr = scrubDiscordSecrets(sendRes.error || 'Failed sending test Discord message.', plainUrl);
-      await writeAuditLog(adminId, 'test_tracker_discord', trackerId, {
-        ok: false,
-        status: sendRes.status,
-        rateLimited: Boolean(sendRes.rateLimited),
-        disabled: Boolean(sendRes.disableConfig),
-      });
-      if (sendRes.rateLimited) {
-        if (sendRes.retryAfterSeconds) {
-          res.setHeader('Retry-After', String(sendRes.retryAfterSeconds));
-        }
+
+        await writeAuditLog(adminId, 'test_tracker_discord', trackerId, {
+          ok: false,
+          status: 429,
+          kind,
+          retryAfterSeconds: retrySec,
+          disabled: false,
+        });
+
+        res.setHeader('Retry-After', String(retrySec));
         return res.status(429).json({
-          error: 'DISCORD_RATE_LIMITED',
-          message: safeErr,
-          retryAfterSeconds: sendRes.retryAfterSeconds || 5,
+          error: kind === 'blocked' ? 'DISCORD_BLOCKED' : 'DISCORD_RATE_LIMITED',
+          kind,
+          message: `Discord asked us to wait ${retrySec} seconds`,
+          retryAfterSeconds: retrySec,
+          retryAfterAt,
+          lastError: kind,
           disabled: false,
         });
       }
+
+      const shortCode = sendRes.kind || (sendRes.status ? `http_${sendRes.status}` : 'network_error');
+      if (sendRes.disableConfig) {
+        await pool.query(
+          `UPDATE tracker_discord
+           SET enabled = false,
+               retry_after_at = NULL,
+               last_error = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId, shortCode]
+        );
+      } else {
+        await pool.query(
+          `UPDATE tracker_discord
+           SET last_error = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId, shortCode]
+        );
+      }
+
+      await writeAuditLog(adminId, 'test_tracker_discord', trackerId, {
+        ok: false,
+        status: sendRes.status,
+        kind: shortCode,
+        disabled: Boolean(sendRes.disableConfig),
+      });
       return res.status(502).json({
         error: 'DISCORD_DELIVERY_FAILED',
-        message: safeErr,
+        kind: shortCode,
+        message: sendRes.disableConfig
+          ? `Discord rejected the webhook (${sendRes.status}) and disabled it.`
+          : 'Could not deliver the test message to Discord.',
+        lastError: shortCode,
         disabled: Boolean(sendRes.disableConfig),
       });
     }
 
+    await pool.query(
+      `UPDATE tracker_discord
+       SET retry_after_at = NULL,
+           last_error = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE tracker_id = $1`,
+      [trackerId]
+    );
     await writeAuditLog(adminId, 'test_tracker_discord', trackerId, { ok: true });
-    return res.status(200).json({ ok: true, message: 'Test message sent to Discord.' });
+    return res.status(200).json({ ok: true, message: 'Test message sent to Discord.', cooldownSeconds: 30 });
   } catch (err) {
     return res.status(500).json({
       error: 'SERVER_ERROR',

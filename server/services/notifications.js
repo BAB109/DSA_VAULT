@@ -545,6 +545,7 @@ async function deliverTrackerDiscordIdempotently({
   trackerId,
   kind,
   localDate,
+  instant,
   webhookUrlEnc,
   payload,
   fetchImpl,
@@ -557,6 +558,21 @@ async function deliverTrackerDiscordIdempotently({
   let plainUrl = null;
   try {
     await client.query('BEGIN');
+
+    // Serialize per-tracker inside DB tx and re-verify retry_after_at backoff
+    const { rows: lockRows } = await client.query(
+      `SELECT enabled, retry_after_at FROM tracker_discord WHERE tracker_id = $1 FOR UPDATE`,
+      [trackerId]
+    );
+    if (
+      lockRows.length === 0 ||
+      !lockRows[0].enabled ||
+      (lockRows[0].retry_after_at && instant.getTime() < new Date(lockRows[0].retry_after_at).getTime())
+    ) {
+      await client.query('ROLLBACK');
+      return { outcome: 'skipped', disabled: false };
+    }
+
     const logRes = await client.query(
       `INSERT INTO tracker_notification_log (tracker_id, kind, local_date, channel, status)
        VALUES ($1, $2, $3::date, 'discord', 'sent')
@@ -579,7 +595,28 @@ async function deliverTrackerDiscordIdempotently({
 
     const postRes = await postDiscordWebhook(plainUrl, payload, { fetchImpl, sleepImpl });
     if (!postRes.ok) {
-      const safeErr = scrubDiscordSecrets(postRes.error || 'Discord webhook post failed.', plainUrl);
+      if (postRes.kind === 'rate_limited' || postRes.kind === 'blocked') {
+        // Never write idempotency log row on 429 so a later run retries; never disable on 429
+        await client.query('DELETE FROM tracker_notification_log WHERE id = $1', [insertedLogId]);
+
+        const retrySec = postRes.retryAfterSeconds || 60;
+        const backoffSec = postRes.kind === 'blocked' ? Math.max(900, retrySec) : retrySec;
+        const nextRetryAt = new Date(instant.getTime() + backoffSec * 1000);
+
+        await client.query(
+          `UPDATE tracker_discord
+           SET retry_after_at = $2::timestamptz,
+               last_error = $3,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId, nextRetryAt.toISOString(), postRes.kind]
+        );
+        await client.query('COMMIT');
+        return { outcome: 'failed', disabled: false };
+      }
+
+      const shortCode = postRes.kind || (postRes.status ? `http_${postRes.status}` : 'network_error');
+      const safeErr = scrubDiscordSecrets(postRes.error || shortCode, plainUrl);
       await client.query(
         `UPDATE tracker_notification_log
          SET status = 'failed', error = $2
@@ -589,9 +626,20 @@ async function deliverTrackerDiscordIdempotently({
       if (postRes.disableConfig) {
         await client.query(
           `UPDATE tracker_discord
-           SET enabled = false, updated_at = CURRENT_TIMESTAMP
+           SET enabled = false,
+               retry_after_at = NULL,
+               last_error = $2,
+               updated_at = CURRENT_TIMESTAMP
            WHERE tracker_id = $1`,
-          [trackerId]
+          [trackerId, shortCode]
+        );
+      } else {
+        await client.query(
+          `UPDATE tracker_discord
+           SET last_error = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE tracker_id = $1`,
+          [trackerId, shortCode]
         );
       }
       await client.query('COMMIT');
@@ -605,19 +653,23 @@ async function deliverTrackerDiscordIdempotently({
       return { outcome: 'failed', disabled: Boolean(postRes.disableConfig) };
     }
 
+    await client.query(
+      `UPDATE tracker_discord
+       SET retry_after_at = NULL,
+           last_error = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE tracker_id = $1`,
+      [trackerId]
+    );
     await client.query('COMMIT');
     return { outcome: 'sent', disabled: false };
   } catch (err) {
     const safeErr = scrubDiscordSecrets(err?.message || 'Unexpected Discord notification error.', plainUrl);
-    if (insertedLogId) {
-      await client.query(
-        `UPDATE tracker_notification_log SET status = 'failed', error = $2 WHERE id = $1`,
-        [insertedLogId, safeErr]
-      ).catch(() => {});
-      await client.query('COMMIT').catch(() => {});
-    } else {
-      await client.query('ROLLBACK').catch(() => {});
-    }
+    await client.query('ROLLBACK').catch(() => {});
+    await pool.query(
+      `UPDATE tracker_discord SET last_error = 'internal_error', updated_at = CURRENT_TIMESTAMP WHERE tracker_id = $1`,
+      [trackerId]
+    ).catch(() => {});
     logger.warn('Discord tracker notification errored', { trackerId, kind, error: safeErr });
     return { outcome: 'failed', disabled: false };
   } finally {
@@ -641,7 +693,9 @@ async function runTrackerDiscordPass({ instant, fetchImpl, sleepImpl }) {
             td.webhook_url_enc, td.enabled AS discord_enabled,
             td.morning_time::text AS morning_time,
             td.evening_time::text AS evening_time,
-            td.show_progress
+            td.show_progress,
+            td.retry_after_at,
+            td.last_error
      FROM trackers t
      JOIN tracker_discord td ON td.tracker_id = t.id
      WHERE t.status = 'active'
@@ -653,6 +707,11 @@ async function runTrackerDiscordPass({ instant, fetchImpl, sleepImpl }) {
 
   for (const row of trackers) {
     try {
+      if (row.retry_after_at && instant.getTime() < new Date(row.retry_after_at).getTime()) {
+        discordSkipped++;
+        continue;
+      }
+
       const trackerTz = isValidTimezone(row.timezone) ? row.timezone.trim() : 'Asia/Kolkata';
       const localDate = dateInTz(instant, trackerTz);
       const localTime = timeInTz(instant, trackerTz);
@@ -676,6 +735,7 @@ async function runTrackerDiscordPass({ instant, fetchImpl, sleepImpl }) {
             trackerId: row.id,
             kind: 'morning',
             localDate,
+            instant,
             webhookUrlEnc: row.webhook_url_enc,
             payload: morningPayload,
             fetchImpl,
@@ -701,6 +761,7 @@ async function runTrackerDiscordPass({ instant, fetchImpl, sleepImpl }) {
             trackerId: row.id,
             kind: 'evening',
             localDate,
+            instant,
             webhookUrlEnc: row.webhook_url_enc,
             payload: eveningPayload,
             fetchImpl,
