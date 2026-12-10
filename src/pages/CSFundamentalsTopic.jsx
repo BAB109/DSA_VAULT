@@ -175,6 +175,7 @@ function PedagogicalGuide({ topic }) {
 export default function CSFundamentalsTopic() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { session } = useAuth();
 
   const [topic, setTopic] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -259,7 +260,6 @@ export default function CSFundamentalsTopic() {
   if (error)   return <ErrorState message={error} onRetry={load} />;
   if (!topic)  return null;
 
-  const { session } = useAuth();
   const isDemo = session?.username?.toLowerCase() === 'demo' || Boolean(topic?.is_demo);
 
   const isActive    = topic.status === 'active';
@@ -281,10 +281,10 @@ export default function CSFundamentalsTopic() {
   // Completion button is enabled when:
   //  - topic is active or unlocked (or demo mode)
   //  - prerequisites satisfied (or demo mode)
-  //  - either no checklist items, or confirmComplete is true
+  //  - no checklist items, all checklist items checked, or confirmComplete is true
   //  - mandatory assessment passed (or demo mode)
   const canComplete = (isDemo || isActive || topic.status === 'unlocked') && !isCompleted && !completing && !assessmentBlocked && !prereqBlocked && (
-    !hasChecklist || confirmComplete
+    !hasChecklist || allItemsChecked || confirmComplete
   );
 
   return (
@@ -459,8 +459,8 @@ export default function CSFundamentalsTopic() {
               <div className="space-y-1.5">
                 {topic.prerequisites.map((p) => (
                   <div
-                    key={p.prerequisite_topic_id}
-                    onClick={() => navigate(`/cs-fundamentals/topics/${p.prerequisite_topic_id}`)}
+                    key={p.id}
+                    onClick={() => navigate(`/cs-fundamentals/topics/${p.id}`)}
                     className="flex items-center justify-between p-2 rounded-lg bg-gray-50 hover:bg-indigo-50/70 cursor-pointer text-xs transition-colors"
                   >
                     <span className="font-medium text-gray-800 truncate mr-2">{p.title}</span>
@@ -490,8 +490,8 @@ export default function CSFundamentalsTopic() {
               <div className="space-y-1.5">
                 {topic.unlocks_next.map((u) => (
                   <div
-                    key={u.dependent_topic_id}
-                    onClick={() => navigate(`/cs-fundamentals/topics/${u.dependent_topic_id}`)}
+                    key={u.id}
+                    onClick={() => navigate(`/cs-fundamentals/topics/${u.id}`)}
                     className="flex items-center justify-between p-2 rounded-lg bg-gray-50 hover:bg-emerald-50/70 cursor-pointer text-xs transition-colors"
                   >
                     <span className="font-medium text-gray-800 truncate mr-2">{u.title}</span>
@@ -707,9 +707,9 @@ export default function CSFundamentalsTopic() {
                 )}
               </button>
 
-              {hasChecklist && allItemsChecked && !confirmComplete && (
+              {hasChecklist && allItemsChecked && (
                 <p className="text-xs text-emerald-600 text-center">
-                  ✓ All checklist items done — confirm above to complete the topic.
+                  ✓ All checklist items done — ready to mark topic complete!
                 </p>
               )}
             </div>
@@ -739,12 +739,12 @@ export default function CSFundamentalsTopic() {
           <button
             onClick={() => navigate(`/cs-fundamentals/topics/${topic.next_topic.id}`)}
             className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-              isDemo || isCompleted || topic.next_topic.status !== 'locked'
+              isDemo || isCompleted || (topic.next_topic.status && topic.next_topic.status !== 'locked')
                 ? 'bg-indigo-600 text-white hover:bg-indigo-700'
                 : 'border border-gray-200 text-gray-400 cursor-not-allowed opacity-60'
             }`}
-            disabled={!isDemo && !isCompleted && topic.next_topic.status === 'locked'}
-            title={!isDemo && !isCompleted ? 'Complete prerequisite topics to unlock' : ''}
+            disabled={!isDemo && !isCompleted && (!topic.next_topic.status || topic.next_topic.status === 'locked')}
+            title={!isDemo && !isCompleted && (!topic.next_topic.status || topic.next_topic.status === 'locked') ? 'Complete prerequisite topics to unlock' : ''}
           >
             Next Topic <ChevronRight size={14} />
           </button>

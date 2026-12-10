@@ -439,11 +439,48 @@ router.get('/topics/:id', async (req, res) => {
         [topic.global_seq]
       );
 
-      // Next topic in global sequence
+      // Next topic in global sequence (include lock/completion status)
       const { rows: nextRows } = await client.query(
-        `SELECT id, title, global_seq FROM cs_topics WHERE global_seq > $1 ORDER BY global_seq ASC LIMIT 1`,
-        [topic.global_seq]
+        `SELECT t.id, t.title, t.global_seq,
+                COALESCE(ucp.completed, FALSE) AS completed
+         FROM cs_topics t
+         LEFT JOIN user_cs_progress ucp ON ucp.topic_id = t.id AND ucp.user_id = $1
+         WHERE t.global_seq > $2
+         ORDER BY t.global_seq ASC
+         LIMIT 1`,
+        [userId, topic.global_seq]
       );
+
+      let nextTopic = null;
+      if (nextRows[0]) {
+        const nt = nextRows[0];
+        let nextStatus;
+        if (nt.completed) {
+          nextStatus = 'completed';
+        } else if (isDemo) {
+          nextStatus = (nt.global_seq === (activeSeq || 1)) ? 'active' : 'unlocked';
+        } else {
+          const { rows: nextPrereqs } = await client.query(
+            `SELECT COALESCE(ucp.completed, FALSE) AS completed
+             FROM cs_topic_prerequisites p
+             LEFT JOIN user_cs_progress ucp ON ucp.topic_id = p.prereq_topic_id AND ucp.user_id = $1
+             WHERE p.topic_id = $2`,
+            [userId, nt.id]
+          );
+          const nextPrereqsMet = nextPrereqs.length === 0 || nextPrereqs.every((p) => p.completed);
+          if (nextPrereqsMet) {
+            nextStatus = (nt.global_seq === activeSeq) ? 'active' : 'unlocked';
+          } else {
+            nextStatus = 'locked';
+          }
+        }
+        nextTopic = {
+          id: nt.id,
+          title: nt.title,
+          global_seq: nt.global_seq,
+          status: nextStatus,
+        };
+      }
 
       return res.json({
         id: topic.id,
@@ -470,7 +507,7 @@ router.get('/topics/:id', async (req, res) => {
         prerequisites_satisfied: isDemo || allPrereqsMet,
         checklist_items: items,
         prev_topic: prevRows[0] || null,
-        next_topic: nextRows[0] || null,
+        next_topic: nextTopic,
       });
     } finally {
       client.release();
