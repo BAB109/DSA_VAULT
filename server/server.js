@@ -24,20 +24,33 @@ const config = validateEnv();
 const app = express();
 const PORT = config.port;
 
+// Avoid exposing internal Express framework header
+app.disable('x-powered-by');
+
 // Trust reverse proxy (e.g. Render, Railway, AWS ALB, Cloudflare, NGINX)
 app.set('trust proxy', 1);
 
-// CORS Configuration
-const allowedOrigins = config.clientUrl
-  ? config.clientUrl.split(',').map((o) => o.trim())
-  : true;
+// CORS Configuration (executes before parsers, routes, and auth middleware)
+const allowedOrigins = config.allowedOrigins;
+const corsOptions = {
+  origin(origin, callback) {
+    // Allow requests without an Origin header (curl, server-to-server, health checks)
+    if (!origin) {
+      return callback(null, true);
+    }
+    const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+    if (allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+  optionsSuccessStatus: 204,
+};
 
-app.use(
-  cors({
-    origin: allowedOrigins,
-    credentials: true,
-  })
-);
+app.use(cors(corsOptions));
 
 app.use(express.json({ limit: '1mb' }));
 app.use(requestLogger);
@@ -110,6 +123,14 @@ if (fs.existsSync(distPath)) {
   });
 }
 
+// ── API 404 Handler ───────────────────────────────────────────────────────────
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    error: 'NOT_FOUND',
+    message: 'API endpoint not found.',
+  });
+});
+
 // ── Centralized Error Handling Middleware ────────────────────────────────────
 app.use((err, req, res, next) => {
   logger.error('Unhandled server error', {
@@ -137,7 +158,7 @@ if (process.env.NODE_ENV !== 'test') {
     logger.info(`📡 DSA Vault Backend Server running on port ${PORT}`, {
       port: PORT,
       env: process.env.NODE_ENV || 'development',
-      cors: allowedOrigins === true ? 'all' : allowedOrigins,
+      cors: allowedOrigins,
     });
   });
 

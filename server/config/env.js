@@ -2,6 +2,29 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+export const DEFAULT_DEVELOPMENT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+/**
+ * Parses and normalizes allowed CORS origins from CLIENT_URL and FRONTEND_URL.
+ * Strips whitespace and trailing slashes, deduplicates, and never hardcodes
+ * production origins or uses a wildcard (*).
+ */
+export function parseAllowedOrigins(env = process.env, isProduction = (env.NODE_ENV === 'production')) {
+  const rawValues = [env.CLIENT_URL, env.FRONTEND_URL]
+    .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    .flatMap((v) => v.split(','))
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  const uniqueOrigins = [...new Set(rawValues)];
+
+  if (uniqueOrigins.length > 0) {
+    return uniqueOrigins;
+  }
+
+  return isProduction ? [] : [...DEFAULT_DEVELOPMENT_ORIGINS];
+}
+
 export const FORBIDDEN_ADMIN_USERNAMES = ['admin', 'administrator', 'root'];
 
 export const ADMIN_SESSION_DEFAULTS = {
@@ -172,6 +195,8 @@ export function validateEnv() {
   const dbUrl = process.env.DATABASE_URL;
   const pgHost = process.env.PGHOST;
   const clientUrl = process.env.CLIENT_URL;
+  const frontendUrl = process.env.FRONTEND_URL;
+  const allowedOrigins = parseAllowedOrigins(process.env, isProduction);
 
   // 1. JWT Secret Validation
   if (!jwtSecret) {
@@ -221,8 +246,8 @@ export function validateEnv() {
   }
 
   // 5. CORS / Client URL Configuration
-  if (isProduction && !clientUrl) {
-    warnings.push('CLIENT_URL is not defined in production; CORS will allow all origins if not restricted.');
+  if (isProduction && !clientUrl && !frontendUrl) {
+    warnings.push('FRONTEND_URL and CLIENT_URL are not defined in production; cross-origin browser requests will be rejected until configured.');
   }
 
   if (warnings.length > 0) {
@@ -247,7 +272,8 @@ export function validateEnv() {
     port: parseInt(port, 10),
     jwtSecret: jwtSecret || 'fallback_development_secret_change_in_production',
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
-    clientUrl: clientUrl || null,
+    clientUrl: clientUrl || frontendUrl || null,
+    allowedOrigins,
     adminUsername: adminValidation.isConfigured ? (process.env.ADMIN_USERNAME || '').trim() : null,
     isAdminConfigured: adminValidation.isConfigured,
   };
