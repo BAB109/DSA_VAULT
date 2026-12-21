@@ -17,7 +17,7 @@ export const BACKEND_STATES = {
 
 export const RETRY_DELAYS_MS = [2000, 3000, 5000, 8000, 10000];
 export const MAX_WAKEUP_WINDOW_MS = 120000;
-export const HEALTH_CHECK_TIMEOUT_MS = 15000;
+export const HEALTH_CHECK_TIMEOUT_MS = 30000;
 export const SLOW_CONNECT_THRESHOLD_MS = 2500;
 
 function getDefaultBaseUrl() {
