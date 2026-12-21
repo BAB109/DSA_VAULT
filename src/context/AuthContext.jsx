@@ -2,16 +2,32 @@ import { createContext, useContext, useState, useEffect, useCallback } from 'rea
 import { authService, getSession, clearSession } from '../services/authService';
 import { clearAdminToken } from '../services/adminApi';
 import { settingsService } from '../services/problemService';
+import { backendStatus, BACKEND_STATES } from '../services/backendStatus';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(undefined); // undefined = "checking"
 
-  // On mount: verify the stored session is still valid
+  // On mount: wait for backend readiness, then verify the stored session
   useEffect(() => {
-    authService.verifySession()
-      .then((s) => {
+    let active = true;
+
+    const runVerification = async () => {
+      const ready = await backendStatus.ensureBackendReady();
+      if (!active) return;
+
+      if (!ready) {
+        // Keep stored session intact during temporary unavailability
+        if (session === undefined && !getSession()) {
+          setSession(null);
+        }
+        return;
+      }
+
+      try {
+        const s = await authService.verifySession();
+        if (!active) return;
         setSession(s);
         if (s) {
           // Check if timezone_source is 'default' and auto-detect
@@ -24,12 +40,26 @@ export function AuthProvider({ children }) {
             }
           }).catch(() => {});
         }
-      })
-      .catch(() => {
-        clearSession();
-        clearAdminToken();
-        setSession(null);
-      });
+      } catch (err) {
+        if (!active) return;
+        // Preserve session on transient backend errors; clear only on explicit auth failure
+        if (err?.status === 401 || err?.status === 403) {
+          clearSession();
+          clearAdminToken();
+          setSession(null);
+        } else {
+          setSession(getSession() || null);
+        }
+      }
+    };
+
+    runVerification();
+
+    const unsubscribeBackend = backendStatus.subscribe((snap) => {
+      if (snap.status === BACKEND_STATES.CONNECTED && active && session === undefined) {
+        runVerification();
+      }
+    });
 
     const handleExpired = () => {
       clearAdminToken();
@@ -37,7 +67,11 @@ export function AuthProvider({ children }) {
     };
 
     window.addEventListener('auth:expired', handleExpired);
-    return () => window.removeEventListener('auth:expired', handleExpired);
+    return () => {
+      active = false;
+      unsubscribeBackend();
+      window.removeEventListener('auth:expired', handleExpired);
+    };
   }, []);
 
   const login = useCallback(async (credentials) => {

@@ -79,7 +79,15 @@ export default function Login() {
         navigate(destination, { replace: true });
       }
     } catch (err) {
-      setErrors({ form: ERROR_MESSAGES[err.message] || err.message || 'Login failed. Please try again.' });
+      if (err.message === 'INVALID_CREDENTIALS') {
+        setErrors({ form: ERROR_MESSAGES.INVALID_CREDENTIALS });
+      } else if (err.status === 429) {
+        setErrors({ form: err.message || 'Too many requests. Please wait before trying again.' });
+      } else if (err.status === 0 || err.status === 408 || err.status === 502 || err.status === 503 || err.status === 504) {
+        setErrors({ form: 'Unable to reach the server right now. Please wait a moment and try again.' });
+      } else {
+        setErrors({ form: ERROR_MESSAGES[err.message] || err.message || 'Login failed. Please try again.' });
+      }
     } finally {
       setSubmitting(false);
     }

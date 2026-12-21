@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, CheckCheck, ExternalLink } from 'lucide-react';
 import { notificationService } from '../services/notificationService';
+import { backendStatus, BACKEND_STATES } from '../services/backendStatus';
 
 function formatRelativeTime(iso) {
   if (!iso) return '';
@@ -24,6 +25,8 @@ export function NotificationBell({ variant = 'light' }) {
   const containerRef = useRef(null);
 
   const loadUnreadCount = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (backendStatus.getSnapshot().status !== BACKEND_STATES.CONNECTED) return;
     try {
       const res = await notificationService.getUnreadCount();
       setUnreadCount(res?.unreadCount || 0);

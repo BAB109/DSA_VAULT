@@ -5,6 +5,7 @@ import FloatingQuickWidget from './components/widgets/FloatingQuickWidget';
 import { Sidebar } from './components/Sidebar';
 import { NotificationBell } from './components/NotificationBell';
 import { Spinner } from './components/States';
+import { BackendStatusGate } from './components/BackendStatusGate';
 
 // Pages
 import Login from './pages/Login';
@@ -93,10 +94,11 @@ function GuestOnly({ children }) {
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <AdminAuthProvider>
-          <TimerProvider>
-        <Routes>
+      <BackendStatusGate>
+        <AuthProvider>
+          <AdminAuthProvider>
+            <TimerProvider>
+          <Routes>
           {/* ── Public auth routes ── */}
           <Route
             path="/login"
@@ -233,9 +235,10 @@ export default function App() {
             }
           />
         </Routes>
-        </TimerProvider>
+          </TimerProvider>
         </AdminAuthProvider>
       </AuthProvider>
+      </BackendStatusGate>
     </BrowserRouter>
   );
 }

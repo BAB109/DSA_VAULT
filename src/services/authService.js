@@ -2,7 +2,8 @@
 // AUTH SERVICE - Centralized Client Connected to Express Backend API
 // ==============================================================================
 
-import apiClient from './apiClient';
+import apiClient, { ApiError } from './apiClient';
+import { backendStatus, BACKEND_STATES } from './backendStatus';
 
 const SESSION_KEY = 'dsa_vault_session';
 
@@ -63,6 +64,17 @@ export const authService = {
   register: async ({ username, password }) => {
     const normalizedUsername = username.trim();
 
+    const ready = await backendStatus.ensureBackendReady();
+    if (!ready) {
+      const snap = backendStatus.getSnapshot();
+      if (snap.status === BACKEND_STATES.RATE_LIMITED) {
+        throw new ApiError('Too many requests. Please wait before trying again.', 429, null, {
+          retryAfter: snap.retryAfterSeconds,
+        });
+      }
+      throw new ApiError('Unable to reach the server. Please try again in a moment.', 503);
+    }
+
     try {
       const data = await apiClient('/auth/register', {
         method: 'POST',
@@ -87,6 +99,17 @@ export const authService = {
    */
   login: async ({ username, password }) => {
     const normalizedUsername = username.trim();
+
+    const ready = await backendStatus.ensureBackendReady();
+    if (!ready) {
+      const snap = backendStatus.getSnapshot();
+      if (snap.status === BACKEND_STATES.RATE_LIMITED) {
+        throw new ApiError('Too many requests. Please wait before trying again.', 429, null, {
+          retryAfter: snap.retryAfterSeconds,
+        });
+      }
+      throw new ApiError('Unable to reach the server. Please try again in a moment.', 503);
+    }
 
     try {
       const data = await apiClient('/auth/login', {
@@ -151,8 +174,12 @@ export const authService = {
 
       return _saveSession(data.user, session.token);
     } catch (err) {
-      clearSession();
-      return null;
+      // Only clear stored JWT on explicit auth rejection; preserve session during transient outages
+      if (err?.status === 401 || err?.status === 403) {
+        clearSession();
+        return null;
+      }
+      throw err;
     }
   },
 };

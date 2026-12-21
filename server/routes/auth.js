@@ -82,6 +82,7 @@ async function loginRateLimiter(req, res, next) {
   const currentIpList = pruneTimestamps(ipFailures.get(ip) || [], windowMs, now);
   ipFailures.set(ip, currentIpList);
   if (currentIpList.length >= 20) {
+    res.setHeader('Retry-After', '900');
     return res.status(429).json({
       error: 'TOO_MANY_REQUESTS',
       message: 'Too many failed login attempts from this IP address. Please try again after 15 minutes.',
@@ -94,6 +95,7 @@ async function loginRateLimiter(req, res, next) {
     const currentPairList = pruneTimestamps(ipUserFailures.get(pairKey) || [], windowMs, now);
     ipUserFailures.set(pairKey, currentPairList);
     if (currentPairList.length >= 5) {
+      res.setHeader('Retry-After', '900');
       return res.status(429).json({
         error: 'TOO_MANY_REQUESTS',
         message: 'Too many failed login attempts for this account from this IP. Please try again after 15 minutes.',

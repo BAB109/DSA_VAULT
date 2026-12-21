@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -56,13 +57,27 @@ app.use(express.json({ limit: '1mb' }));
 app.use(requestLogger);
 
 // ── Liveness Health Check Endpoint ───────────────────────────────────────────
-app.get('/api/health', (req, res) => {
-  res.json({
+const healthLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 60, // Allows normal wake-up retries and monitors while preventing abuse
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(429).json({
+      status: 'rate_limited',
+      error: 'TOO_MANY_REQUESTS',
+      message: 'Too many health check requests. Please try again shortly.',
+    });
+  },
+});
+
+app.get('/api/health', healthLimiter, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).json({
     status: 'ok',
-    uptime: Math.floor(process.uptime()),
+    service: 'dsa-vault-api',
     timestamp: new Date().toISOString(),
-    env: process.env.NODE_ENV || 'development',
-    version: '1.0.0',
   });
 });
 
