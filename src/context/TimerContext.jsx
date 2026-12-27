@@ -175,11 +175,12 @@ export function TimerProvider({ children }) {
     setSeconds((prev) => prev + additionalSecs);
   }, []);
 
-  const formatTime = useCallback((totalSecs) => {
-    const m = Math.floor(totalSecs / 60);
-    const s = totalSecs % 60;
+  const formatTime = useCallback((totalSecs = seconds) => {
+    const safe = Number.isFinite(totalSecs) ? Math.max(0, Math.floor(totalSecs)) : 0;
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
-  }, []);
+  }, [seconds]);
 
   // Time spent in minutes for problem logging (calculates exact real elapsed time)
   const getElapsedMinutes = useCallback(() => {

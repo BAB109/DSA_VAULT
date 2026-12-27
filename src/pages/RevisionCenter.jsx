@@ -26,7 +26,7 @@ function RevisionCard({
   onReschedule,
 }) {
   const navigate = useNavigate();
-  const { isRunning, startTimer, pauseTimer, formatTime } = useTimer();
+  const { seconds, isRunning, startTimer, pauseTimer, formatTime } = useTimer();
 
   const [insightOpen, setInsightOpen] = useState(false);
   const [notes, setNotes] = useState('');
@@ -115,11 +115,11 @@ function RevisionCard({
 
           <button
             type="button"
-            onClick={() => (isRunning ? pauseTimer() : startTimer(25))}
+            onClick={() => (isRunning ? pauseTimer() : startTimer())}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-10 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low text-sm font-semibold transition-colors cursor-pointer"
           >
             {isRunning ? <Pause size={16} /> : <Timer size={16} />}
-            <span className="tabular-nums">{isRunning ? formatTime() : 'Focus Timer'}</span>
+            <span className="tabular-nums">{isRunning ? formatTime(seconds) : 'Focus Timer'}</span>
           </button>
 
           <button

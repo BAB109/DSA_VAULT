@@ -33,7 +33,15 @@ export default function FloatingQuickWidget() {
     }
   });
 
-  const { isRunning, startTimer, pauseTimer, resetTimer, formatTime } = useTimer();
+  const {
+    seconds,
+    isRunning,
+    startTimer,
+    pauseTimer,
+    resetTimer,
+    setCountdownMinutes,
+    formatTime,
+  } = useTimer();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -219,7 +227,7 @@ export default function FloatingQuickWidget() {
                     className="text-[44px] leading-[50px] font-semibold tracking-tight text-light-on-surface tabular-nums"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
-                    {formatTime()}
+                    {formatTime(seconds)}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {[15, 25, 45].map((m) => (
@@ -228,8 +236,7 @@ export default function FloatingQuickWidget() {
                         type="button"
                         onClick={() => {
                           setPresetMins(m);
-                          pauseTimer();
-                          resetTimer(m);
+                          setCountdownMinutes(m);
                         }}
                         className={`px-2.5 py-0.5 rounded-full font-mono text-[13px] transition-colors cursor-pointer ${
                           presetMins === m
@@ -246,17 +253,14 @@ export default function FloatingQuickWidget() {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => (isRunning ? pauseTimer() : startTimer(presetMins))}
+                    onClick={() => (isRunning ? pauseTimer() : startTimer())}
                     className="min-h-11 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold hover:bg-light-on-primary-container transition-colors cursor-pointer"
                   >
                     {isRunning ? 'Pause Focus' : 'Start Focus'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      pauseTimer();
-                      resetTimer(presetMins);
-                    }}
+                    onClick={() => resetTimer()}
                     className="min-h-11 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface text-sm font-semibold hover:bg-light-surface-container-low transition-colors cursor-pointer"
                   >
                     Reset
@@ -465,7 +469,7 @@ export default function FloatingQuickWidget() {
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-on-panel-dark hover:bg-panel-dark-line font-mono text-[13px] transition-colors cursor-pointer"
         >
           <Timer size={15} className="text-light-primary" />
-          <span className="tabular-nums">{formatTime()}</span>
+          <span className="tabular-nums">{formatTime(seconds)}</span>
         </button>
 
         <span className="w-px h-4 bg-panel-dark-line" aria-hidden="true" />

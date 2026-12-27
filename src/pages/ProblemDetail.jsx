@@ -55,7 +55,7 @@ function DriveLinkPill({ label, url }) {
 export default function ProblemDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { isRunning, startTimer, pauseTimer, formatTime } = useTimer();
+  const { seconds, isRunning, startTimer, pauseTimer, formatTime } = useTimer();
 
   const [problem, setProblem] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -147,12 +147,12 @@ export default function ProblemDetail() {
           <button
             type="button"
             aria-pressed={isRunning}
-            onClick={() => (isRunning ? pauseTimer() : startTimer(25))}
+            onClick={() => (isRunning ? pauseTimer() : startTimer())}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 min-h-10 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold hover:bg-light-on-primary-container transition-colors cursor-pointer"
           >
             {isRunning ? <Pause size={16} /> : <Timer size={16} />}
             <span className="tabular-nums">
-              {isRunning ? formatTime() : 'Start Focus Timer'}
+              {isRunning ? formatTime(seconds) : 'Start Focus Timer'}
             </span>
           </button>
 
