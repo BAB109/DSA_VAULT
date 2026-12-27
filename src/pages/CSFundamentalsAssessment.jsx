@@ -15,11 +15,11 @@ function ScoreRing({ score, passing, size = 100 }) {
   const circ = 2 * Math.PI * r;
   const pct = Math.min(100, Math.max(0, score)) / 100;
   const passed = score >= passing;
-  const color = passed ? '#10b981' : '#ef4444';
+  const color = passed ? '#185C45' : '#BA1A1A';
   return (
     <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
       <svg width={size} height={size} style={{ transform: 'rotate(-90deg)', position: 'absolute' }}>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#e5e7eb" strokeWidth={8} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#DED8CC" strokeWidth={8} />
         <circle
           cx={size / 2} cy={size / 2} r={r} fill="none"
           stroke={color} strokeWidth={8}
@@ -43,12 +43,12 @@ function McqOption({ option, selected, onSelect, disabled }) {
     <button
       onClick={() => !disabled && onSelect(option)}
       disabled={disabled}
-      className={`w-full text-left px-4 py-3 rounded-lg border-2 text-sm transition-all ${
+      className={`w-full text-left px-4 py-3 rounded-lg border-2 text-sm transition-all cursor-pointer ${
         selected
-          ? 'border-indigo-500 bg-indigo-50 text-indigo-900 font-semibold'
+          ? 'border-light-primary bg-light-primary-container/60 text-light-on-primary-container font-semibold'
           : disabled
-          ? 'border-gray-100 bg-gray-50 text-gray-500 cursor-not-allowed'
-          : 'border-gray-200 hover:border-indigo-300 hover:bg-indigo-50 text-gray-700'
+          ? 'border-light-outline-variant/60 bg-light-surface-container-low text-light-outline cursor-not-allowed'
+          : 'border-light-outline-variant hover:border-light-secondary hover:bg-light-surface-container-low text-light-on-surface'
       }`}
     >
       {option}
@@ -61,19 +61,19 @@ function QuestionCard({ question, index, total, answer, onChange, disabled }) {
   return (
     <div className="space-y-3">
       <div className="flex items-start gap-3">
-        <span className="shrink-0 w-7 h-7 bg-indigo-100 text-indigo-700 rounded-full flex items-center justify-center text-xs font-black">
+        <span className="shrink-0 w-7 h-7 bg-light-primary-container text-light-on-primary-container rounded-full flex items-center justify-center text-xs font-black">
           {index + 1}
         </span>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
             <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${
-              question.difficulty === 'easy' ? 'bg-emerald-100 text-emerald-700' :
-              question.difficulty === 'hard' ? 'bg-red-100 text-red-700' :
-              'bg-amber-100 text-amber-700'
+              question.difficulty === 'easy' ? 'bg-light-secondary-container text-light-on-secondary-container' :
+              question.difficulty === 'hard' ? 'bg-light-error-container text-light-on-error-container' :
+              'bg-amber-100/80 text-amber-900'
             }`}>{question.difficulty}</span>
-            <span className="text-xs text-gray-400 capitalize">{question.question_type.replace('_', ' ')}</span>
+            <span className="text-xs text-light-outline capitalize">{question.question_type.replace('_', ' ')}</span>
           </div>
-          <p className="text-sm font-semibold text-gray-900 leading-relaxed">{question.question_text}</p>
+          <p className="text-sm font-semibold text-light-on-surface leading-relaxed">{question.question_text}</p>
         </div>
       </div>
 
@@ -322,8 +322,16 @@ export default function CSFundamentalsAssessment() {
               <Target size={24} className="text-indigo-600" />
             </div>
             <div className="flex-1 min-w-0">
-              <h1 className="text-xl font-bold text-gray-900">Knowledge Assessment</h1>
-              <p className="text-sm text-gray-500 mt-0.5">{topicTitle}</p>
+              <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary block mb-1">
+                TOPIC ASSESSMENT
+              </span>
+              <h1
+                className="text-[26px] lg:text-[30px] font-semibold text-light-on-surface tracking-tight"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Knowledge Assessment
+              </h1>
+              <p className="text-sm text-light-on-surface-variant mt-0.5">{topicTitle}</p>
               <div className="flex flex-wrap gap-2 mt-3">
                 {config.is_mandatory && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700 border border-red-200">

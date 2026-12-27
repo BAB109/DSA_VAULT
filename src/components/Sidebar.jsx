@@ -1,11 +1,12 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, PlusCircle, BookOpen, RotateCcw,
-  BarChart2, Settings, BookMarked, Menu, X, LogOut,
+  BarChart2, Settings, Menu, X, LogOut,
   GraduationCap, ListTodo,
 } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { BrandMark } from './BrandMark';
 
 const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -58,20 +59,20 @@ export function Sidebar() {
   return (
     <>
       {/* Mobile Top Header Bar */}
-      <header className="lg:hidden fixed top-0 left-0 right-0 h-14 bg-gray-900 border-b border-gray-800 z-30 flex items-center justify-between px-4">
+      <header className="lg:hidden fixed top-0 left-0 right-0 h-14 bg-panel-dark border-b border-panel-dark-line z-30 flex items-center justify-between px-4">
         <div className="flex items-center gap-3">
           <button
             onClick={() => setMobileOpen(true)}
-            className="p-1.5 text-gray-300 hover:text-white hover:bg-gray-800 rounded-lg transition-colors focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+            className="p-1.5 text-on-panel-dark-muted hover:text-on-panel-dark hover:bg-panel-dark-line rounded-lg transition-colors focus:ring-2 focus:ring-light-secondary focus:outline-none cursor-pointer"
             aria-label="Open navigation menu"
           >
             <Menu size={20} />
           </button>
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 bg-indigo-600 rounded flex items-center justify-center shrink-0">
-              <BookMarked size={14} className="text-white" />
-            </div>
-            <span className="font-bold text-white text-sm">DSA Vault</span>
+          <div className="flex items-center gap-2.5">
+            <BrandMark size="sm" />
+            <span className="font-bold text-on-panel-dark text-sm tracking-tight" style={{ fontFamily: 'var(--font-display)' }}>
+              DSA Vault
+            </span>
           </div>
         </div>
       </header>
@@ -87,26 +88,26 @@ export function Sidebar() {
       {/* Sidebar panel */}
       <aside
         className={`
-          fixed top-0 left-0 h-full w-64 bg-gray-900 flex flex-col z-50
-          transition-transform duration-200 ease-in-out shadow-2xl lg:shadow-none
+          fixed top-0 left-0 h-full w-64 bg-panel-dark ruled-notebook border-r border-panel-dark-line flex flex-col z-50
+          transition-transform duration-200 ease-in-out
           ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}
           lg:translate-x-0 lg:static lg:flex shrink-0
         `}
       >
         {/* Brand */}
-        <div className="flex items-center justify-between px-5 py-5 border-b border-gray-700/80">
+        <div className="flex items-center justify-between px-5 py-5 border-b border-panel-dark-line">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shrink-0 shadow-xs">
-              <BookMarked size={16} className="text-white" />
-            </div>
+            <BrandMark size="md" />
             <div>
-              <p className="text-white font-bold text-sm leading-none">DSA Vault</p>
-              <p className="text-gray-400 text-xs mt-0.5">Learning Journal</p>
+              <p className="text-on-panel-dark font-bold text-sm leading-none tracking-tight" style={{ fontFamily: 'var(--font-display)' }}>
+                DSA Vault
+              </p>
+              <p className="text-on-panel-dark-muted text-xs mt-1">Learning Journal</p>
             </div>
           </div>
           <button
             onClick={closeMobile}
-            className="lg:hidden p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors"
+            className="lg:hidden p-1.5 text-on-panel-dark-muted hover:text-on-panel-dark hover:bg-panel-dark-line rounded-lg transition-colors cursor-pointer"
             aria-label="Close sidebar"
           >
             <X size={18} />
@@ -121,30 +122,30 @@ export function Sidebar() {
         </nav>
 
         {/* User footer */}
-        <div className="px-4 py-4 border-t border-gray-700">
+        <div className="px-4 py-4 border-t border-panel-dark-line">
           {session ? (
-            <div className="flex items-center gap-3">
-              {/* Avatar */}
-              <div className="w-8 h-8 bg-indigo-500 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0">
-                {initials(session.username)}
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-panel-dark-line">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 bg-light-secondary rounded-lg flex items-center justify-center text-light-on-secondary text-sm font-semibold shrink-0">
+                  {initials(session.username)}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-on-panel-dark text-sm font-semibold truncate">{session.username}</p>
+                  <p className="text-on-panel-dark-muted text-xs">DSA prep</p>
+                </div>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-gray-200 text-xs font-medium truncate">{session.username}</p>
-                <p className="text-gray-500 text-xs">DSA prep</p>
-              </div>
-              {/* Logout */}
               <button
                 onClick={handleLogout}
                 disabled={loggingOut}
                 title="Sign out"
-                className="p-1.5 text-gray-500 hover:text-gray-300 hover:bg-gray-700 rounded-lg transition-colors disabled:opacity-40"
+                className="p-2 text-on-panel-dark-muted hover:text-on-panel-dark hover:bg-panel-dark rounded-md transition-colors disabled:opacity-40 cursor-pointer shrink-0"
                 aria-label="Sign out"
               >
-                <LogOut size={15} />
+                <LogOut size={16} />
               </button>
             </div>
           ) : (
-            <p className="text-gray-600 text-xs italic">Not signed in</p>
+            <p className="text-on-panel-dark-muted text-xs italic">Not signed in</p>
           )}
         </div>
       </aside>

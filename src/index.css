@@ -1,5 +1,54 @@
 @import "tailwindcss";
 
+@theme {
+  --color-panel-dark: #141E1B;
+  --color-panel-dark-line: #212F2B;
+  --color-on-panel-dark: #F4F1EA;
+  --color-on-panel-dark-muted: #A6B0AC;
+
+  --color-light-primary: #B83B23;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #FBE9E5;
+  --color-light-on-primary-container: #7A1F0E;
+
+  --color-light-secondary: #185C45;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #E3EFEA;
+  --color-light-on-secondary-container: #0F3D2D;
+
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #93000A;
+
+  --color-light-background: #F7F3EA;
+  --color-light-on-background: #1B1B18;
+  --color-light-surface: #F7F3EA;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #EFEAE0;
+  --color-light-surface-container: #E8E2D6;
+  --color-light-surface-container-high: #E4DDD0;
+  --color-light-on-surface: #1B1B18;
+  --color-light-on-surface-variant: #5C584F;
+  --color-light-outline: #746F66;
+  --color-light-outline-variant: #DED8CC;
+
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-headline: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-title: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-label: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 16px;
+  --spacing-gutter-lg: 24px;
+  --spacing-gutter-xl: 32px;
+  --spacing-section: 48px;
+  --spacing-page-margin: 64px;
+}
+
 @layer base {
   :root {
     --sidebar-width: 256px;
@@ -10,44 +59,64 @@
   }
 
   body {
-    @apply bg-gray-50 text-gray-900 antialiased;
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    @apply bg-light-surface text-light-on-surface antialiased;
+    font-family: var(--font-body);
   }
 
   h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
     @apply font-semibold leading-tight;
   }
 }
 
 @layer components {
+  .ruled-notebook {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 47px,
+      rgba(255, 255, 255, 0.045) 47px,
+      rgba(255, 255, 255, 0.045) 48px
+    );
+  }
+
   .sidebar-link {
     @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors duration-150;
   }
 
   .sidebar-link.active {
-    @apply bg-indigo-600 text-white;
+    @apply bg-light-primary text-light-on-primary;
   }
 
   .sidebar-link:not(.active) {
-    @apply text-gray-400 hover:bg-gray-700 hover:text-gray-100;
+    @apply text-on-panel-dark-muted hover:bg-panel-dark-line hover:text-on-panel-dark;
   }
 
   .badge-easy {
-    @apply inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700;
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/15;
   }
 
   .badge-medium {
-    @apply inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700;
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100/80 text-amber-900 border border-amber-300/60;
   }
 
   .badge-hard {
-    @apply inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700;
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-light-primary-container text-light-on-primary-container border border-light-primary/20;
+  }
+
+  .vault-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold transition-colors duration-150 hover:bg-light-on-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-secondary disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer;
+  }
+
+  .vault-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant text-sm font-semibold transition-colors duration-150 hover:bg-light-surface-container-low focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-secondary disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer;
   }
 }
 
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -55,10 +124,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d1d5db;
+  background: #DED8CC;
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+  background: #746F66;
 }

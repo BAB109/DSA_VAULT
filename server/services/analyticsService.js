@@ -463,6 +463,7 @@ export function computeUserAnalytics({
     // Check if this problem had a successful revision
     const pRevs = p.revisions || p.revisionHistory || [];
     const hasSuccessfulRev = pRevs.some((r) => normalizeRevisionOutcome(r.result) === 'Solved Independently');
+    const conf = Number(p.confidence_level ?? p.assessment?.confidenceRating ?? 0);
 
     pTopics.forEach((t) => {
       if (!topicStatsMap.has(t)) {
@@ -472,6 +473,8 @@ export function computeUserAnalytics({
           solvedIndependently: 0,
           revisedSuccessfully: 0,
           dueForRevision: 0,
+          confSum: 0,
+          confCount: 0,
         });
       }
       const stat = topicStatsMap.get(t);
@@ -479,13 +482,18 @@ export function computeUserAnalytics({
       if (isInd) stat.solvedIndependently++;
       if (hasSuccessfulRev) stat.revisedSuccessfully++;
       if (isDue) stat.dueForRevision++;
+      if (conf >= 1 && conf <= 5) {
+        stat.confSum += conf;
+        stat.confCount++;
+      }
     });
   });
 
   const topicProgress = Array.from(topicStatsMap.values())
-    .map((stat) => ({
+    .map(({ confSum, confCount, ...stat }) => ({
       ...stat,
       independentRate: stat.totalProblems > 0 ? Math.round((stat.solvedIndependently / stat.totalProblems) * 100) : 0,
+      averageConfidence: confCount > 0 ? Number((confSum / confCount).toFixed(1)) : 0,
     }))
     .sort((a, b) => b.totalProblems - a.totalProblems);
 
@@ -514,9 +522,18 @@ export function computeUserAnalytics({
   // 30 days activity
   const last30DaysData = buildDailyActivity(problems, revisions, 30, timeZone);
 
+  // Average confidence (1-5)
+  const ratedProblems = problems
+    .map((p) => Number(p.confidence_level ?? p.assessment?.confidenceRating ?? 0))
+    .filter((n) => n >= 1 && n <= 5);
+  const averageConfidence = ratedProblems.length > 0
+    ? Number((ratedProblems.reduce((sum, n) => sum + n, 0) / ratedProblems.length).toFixed(1))
+    : 0;
+
   return {
     metrics: {
       totalProblems,
+      averageConfidence,
       problemsSolvedToday,
       revisionsCompletedToday,
       solvedThisWeek,

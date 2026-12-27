@@ -1,51 +1,50 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { format, differenceInCalendarDays, parseISO } from 'date-fns';
 import {
-  Edit2, ExternalLink, ArrowLeft, FileText, CheckCircle,
-  XCircle, Clock, Calendar, Tag, AlertCircle, Lightbulb,
-  History, ShieldAlert, BookOpen
+  ChevronRight, Edit2, Timer, Pause, Trash2,
+  Clock, Calendar, ExternalLink, CheckCircle2, HelpCircle,
+  FileEdit, AlertTriangle, FileText, Sparkles, Lightbulb,
+  AlertCircle, RotateCcw
 } from 'lucide-react';
 import { problemService } from '../services/problemService';
+import { useTimer } from '../context/TimerContext';
 import { isValidDriveUrl } from '../utils/driveUrl';
-import { DifficultyBadge, StatusBadge, TopicTag, ConfidenceDots, ReviewBadge } from '../components/Badges';
-import { Card, CardHeader, CardBody } from '../components/Card';
 import { LoadingState, ErrorState } from '../components/States';
-import { Button } from '../components/FormControls';
+import { ConfirmModal } from '../components/Modal';
 
-/**
- * Clean reusable component for Google Drive notes links
- * Shows Open Notes button if valid, or a clear subtle empty state when missing.
- */
-function DriveNotesSection({ title, url }) {
+function diffBadgeClasses(diff) {
+  if (diff === 'Easy') return 'bg-light-secondary-container text-light-on-secondary-container';
+  if (diff === 'Hard') return 'bg-light-primary-container text-light-on-primary-container';
+  return 'bg-light-surface-container text-light-on-surface';
+}
+
+function statusPillClasses(status) {
+  if (status === 'Solved Independently') return 'bg-light-secondary-container text-light-on-secondary-container';
+  if (status === 'Unable To Solve') return 'bg-light-error-container text-light-on-error-container';
+  return 'bg-light-primary-container text-light-on-primary-container';
+}
+
+function DriveLinkPill({ label, url }) {
   const hasLink = isValidDriveUrl(url);
-
   return (
-    <div className="p-4 bg-gray-50/70 border border-gray-200/80 rounded-xl flex items-center justify-between gap-4">
-      <div className="flex items-center gap-3 min-w-0">
-        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${hasLink ? 'bg-indigo-50 text-indigo-600' : 'bg-gray-100 text-gray-400'}`}>
-          <FileText size={16} />
-        </div>
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-gray-700">{title}</p>
-          {hasLink ? (
-            <p className="text-xs text-gray-500 truncate max-w-sm mt-0.5">{url}</p>
-          ) : (
-            <p className="text-xs text-gray-400 italic mt-0.5">No Google Drive notes link provided</p>
-          )}
-        </div>
-      </div>
-
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-light-outline-variant">
+      <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-surface-variant">
+        {label}
+      </span>
       {hasLink ? (
         <a
           href={url.trim()}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-lg hover:bg-indigo-50 shadow-xs transition-colors shrink-0"
+          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface hover:border-light-secondary hover:text-light-secondary transition-colors"
         >
-          <ExternalLink size={13} /> Open Notes
+          <FileText size={15} className="text-light-secondary" />
+          <span>Open Google Drive Notes</span>
+          <ExternalLink size={13} />
         </a>
       ) : (
-        <span className="text-xs px-2.5 py-1 bg-gray-100 text-gray-400 rounded-lg shrink-0">
+        <span className="font-mono text-[12px] text-light-outline italic">
           Not attached
         </span>
       )}
@@ -56,9 +55,13 @@ function DriveNotesSection({ title, url }) {
 export default function ProblemDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { isRunning, startTimer, pauseTimer, formatTime } = useTimer();
+
   const [problem, setProblem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const load = () => {
     setLoading(true);
@@ -79,6 +82,18 @@ export default function ProblemDetail() {
     load();
   }, [id]);
 
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      await problemService.delete(id);
+      navigate('/library', { replace: true });
+    } catch (e) {
+      alert(e.message || 'Failed to delete problem.');
+      setDeleting(false);
+      setDeleteOpen(false);
+    }
+  };
+
   if (loading) return <LoadingState message="Loading problem record..." />;
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!problem) return null;
@@ -94,346 +109,449 @@ export default function ProblemDetail() {
   const improvedNotes = improved.notesUrl || improved.notesImageUrl || '';
   const keyInsight = improved.keyInsight || improved.lessonsLearned || '';
   const mistakes = assessment.mistakeCategories || [];
+  const confidence = assessment.confidenceRating ?? 0;
+  const nextDate = assessment.nextRevisionDate;
+
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const overdueDays = nextDate && nextDate < todayStr
+    ? differenceInCalendarDays(parseISO(todayStr), parseISO(nextDate))
+    : 0;
+  const isDueToday = nextDate === todayStr;
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6 pb-12">
-      {/* ── Top Navigation Bar ─────────────────────────────────────────────── */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
+    <div className="max-w-6xl mx-auto flex flex-col gap-6 pb-20 min-w-0">
+      {/* ── Breadcrumb + Action Bar ────────────────────────────────────────── */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-sm text-light-on-surface-variant min-w-0">
           <button
+            type="button"
             onClick={() => navigate('/library')}
-            className="mt-1 p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors shrink-0"
-            title="Back to Problem Library"
+            className="hover:text-light-secondary hover:underline cursor-pointer shrink-0"
           >
-            <ArrowLeft size={18} />
+            Problem Library
           </button>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-2xl font-bold text-gray-900">{problem.title}</h1>
-              <DifficultyBadge difficulty={problem.difficulty} />
-              <StatusBadge status={problem.status} />
-              <ReviewBadge reviewed={improved.reviewed} />
-            </div>
-            <p className="text-xs text-gray-500 mt-1 flex items-center gap-2 flex-wrap">
-              <span>Platform: <strong className="font-semibold text-gray-700">{problem.platform}</strong></span>
-              <span>•</span>
-              <span>Solved on: <strong className="font-semibold text-gray-700">{problem.solvingDate}</strong></span>
-              {problem.timeTaken ? (
-                <>
-                  <span>•</span>
-                  <span>Time taken: <strong className="font-semibold text-gray-700">{problem.timeTaken} min</strong></span>
-                </>
-              ) : null}
-            </p>
-          </div>
-        </div>
+          <ChevronRight size={16} className="shrink-0 text-light-outline" />
+          <span className="font-semibold text-light-on-surface truncate">{problem.title}</span>
+        </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {problem.problemUrl && (
-            <a
-              href={problem.problemUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors shadow-2xs"
-            >
-              <ExternalLink size={13} /> Problem Link
-            </a>
-          )}
-          {problem.submissionUrl && (
-            <a
-              href={problem.submissionUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors shadow-2xs"
-            >
-              <ExternalLink size={13} /> Submission
-            </a>
-          )}
-          <Button size="sm" onClick={() => navigate(`/problems/${id}/edit`)}>
-            <Edit2 size={13} /> Edit
-          </Button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => navigate(`/problems/${id}/edit`)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 min-h-10 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface text-sm font-semibold hover:bg-light-surface-container-low transition-colors cursor-pointer"
+          >
+            <Edit2 size={16} className="text-light-on-surface-variant" />
+            <span>Edit Problem</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={isRunning}
+            onClick={() => (isRunning ? pauseTimer() : startTimer(25))}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 min-h-10 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold hover:bg-light-on-primary-container transition-colors cursor-pointer"
+          >
+            {isRunning ? <Pause size={16} /> : <Timer size={16} />}
+            <span className="tabular-nums">
+              {isRunning ? formatTime() : 'Start Focus Timer'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDeleteOpen(true)}
+            aria-label="Delete problem"
+            title="Delete problem"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 min-h-10 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-error text-sm font-semibold hover:bg-light-error-container hover:text-light-on-error-container transition-colors cursor-pointer"
+          >
+            <Trash2 size={16} />
+            <span>Delete</span>
+          </button>
         </div>
       </div>
 
-      {/* ── 1. PROBLEM DETAILS & TOPICS ────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title="1. Problem Details"
-          subtitle="Core metadata, platform specifics, and categorized DSA topics"
-        />
-        <CardBody>
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 pb-3">
-            <div>
-              <p className="text-xs text-gray-400 font-medium">Platform</p>
-              <p className="text-sm font-semibold text-gray-800 mt-0.5">{problem.platform}</p>
+      {/* ── Header Card ────────────────────────────────────────────────────── */}
+      <header className="p-6 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest flex flex-col gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded-xs bg-light-surface-container font-mono text-[13px] text-light-on-surface">
+                {problem.platform}
+              </span>
+              <span className={`px-2 py-0.5 rounded-xs text-xs font-semibold uppercase tracking-[0.8px] ${diffBadgeClasses(problem.difficulty)}`}>
+                {problem.difficulty}
+              </span>
+              <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${statusPillClasses(problem.status)}`}>
+                {problem.status}
+              </span>
+              {problem.timeTaken ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface-variant tabular-nums">
+                  <Clock size={14} />
+                  <span>{problem.timeTaken}m</span>
+                </span>
+              ) : null}
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface-variant tabular-nums">
+                <Calendar size={14} />
+                <span>Solved {problem.solvingDate}</span>
+              </span>
             </div>
-            <div>
-              <p className="text-xs text-gray-400 font-medium">Difficulty</p>
-              <div className="mt-1"><DifficultyBadge difficulty={problem.difficulty} /></div>
-            </div>
-            <div>
-              <p className="text-xs text-gray-400 font-medium">Solving Status</p>
-              <div className="mt-1"><StatusBadge status={problem.status} /></div>
-            </div>
-            <div>
-              <p className="text-xs text-gray-400 font-medium">Date Solved</p>
-              <p className="text-sm font-semibold text-gray-800 mt-0.5">{problem.solvingDate}</p>
-            </div>
-          </div>
 
-          <div className="pt-3 border-t border-gray-100">
-            <p className="text-xs text-gray-400 font-medium mb-1.5">DSA Topics</p>
-            {problem.topics?.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {problem.topics.map((t) => (
-                  <TopicTag key={t} label={t} />
-                ))}
+            <h1
+              className="text-[28px] lg:text-[34px] font-semibold leading-tight tracking-tight text-light-on-surface"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              {problem.title}
+            </h1>
+
+            {(problem.problemUrl || problem.submissionUrl) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {problem.problemUrl && (
+                  <a
+                    href={problem.problemUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface hover:border-light-secondary hover:text-light-secondary transition-colors"
+                  >
+                    <span>problem_url</span>
+                    <ExternalLink size={14} />
+                  </a>
+                )}
+                {problem.submissionUrl && (
+                  <a
+                    href={problem.submissionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface hover:border-light-secondary hover:text-light-secondary transition-colors"
+                  >
+                    <span>submission_url</span>
+                    <ExternalLink size={14} />
+                  </a>
+                )}
               </div>
-            ) : (
-              <p className="text-xs text-gray-400 italic">No topics tagged.</p>
             )}
           </div>
-        </CardBody>
-      </Card>
 
-      {/* ── 2 & 3. INITIAL APPROACH & IMPROVED SOLUTION (Side-by-Side) ─────── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* 2. Initial Approach */}
-        <Card>
-          <CardHeader
-            title="2. Initial Approach"
-            subtitle="Your first attempt and intuition"
-          />
-          <CardBody>
-            <div className="space-y-4">
-              <div>
-                <p className="text-xs text-gray-400 font-medium mb-1">Description</p>
-                <p className="text-sm text-gray-800 leading-relaxed whitespace-pre-wrap">
-                  {initial.description || <span className="italic text-gray-400">No initial approach description recorded.</span>}
-                </p>
-              </div>
-
-              {/* Complexities */}
-              <div className="grid grid-cols-2 gap-2 p-3 bg-gray-50 rounded-lg">
-                <div>
-                  <p className="text-xs text-gray-400 font-medium">Time Complexity</p>
-                  <p className="text-xs font-mono font-semibold text-indigo-700 mt-0.5">
-                    {initial.timeComplexity || '—'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-gray-400 font-medium">Space Complexity</p>
-                  <p className="text-xs font-mono font-semibold text-indigo-700 mt-0.5">
-                    {initial.spaceComplexity || '—'}
-                  </p>
+          {/* Confidence Score & Can Solve Independently */}
+          <div className="flex flex-col lg:items-end gap-2 shrink-0">
+            <div className="flex flex-col lg:items-end gap-1">
+              <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-surface-variant">
+                CONFIDENCE LEVEL
+              </span>
+              <div className="flex items-center gap-2">
+                <span
+                  className="text-[20px] font-semibold text-light-on-surface tabular-nums"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  {confidence} / 5
+                </span>
+                <div className="flex items-center gap-1" aria-label={`Confidence ${confidence} out of 5`}>
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <span
+                      key={i}
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        i <= confidence ? 'bg-light-secondary' : 'bg-light-outline-variant'
+                      }`}
+                    />
+                  ))}
                 </div>
               </div>
+            </div>
 
-              {/* Main Difficulty */}
-              {initial.mainDifficulty && (
-                <div className="p-3 bg-amber-50/70 border border-amber-200/60 rounded-lg">
-                  <p className="text-xs font-semibold text-amber-800 mb-0.5">Difficulty Encountered</p>
-                  <p className="text-xs text-amber-900 leading-relaxed">{initial.mainDifficulty}</p>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-low">
+              {assessment.canSolveAgain ? (
+                <CheckCircle2 size={15} className="text-light-secondary" />
+              ) : (
+                <HelpCircle size={15} className="text-light-primary" />
+              )}
+              <span className="text-xs font-semibold text-light-on-surface-variant">
+                Can solve independently: {assessment.canSolveAgain ? 'Yes' : 'No'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Topics Tags */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-light-outline-variant">
+          <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-surface-variant mr-1.5">
+            TOPICS
+          </span>
+          {problem.topics?.length > 0 ? (
+            problem.topics.map((t) => (
+              <span
+                key={t}
+                className="px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-low font-mono text-[13px] text-light-on-surface"
+              >
+                {t}
+              </span>
+            ))
+          ) : (
+            <span className="text-xs text-light-outline italic">No topics tagged</span>
+          )}
+        </div>
+      </header>
+
+      {/* ── Two-Column Body ────────────────────────────────────────────────── */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Main Column (8 cols) */}
+        <div className="lg:col-span-8 flex flex-col gap-6">
+          {/* 1. Initial Approach Card */}
+          <section className="p-6 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileEdit size={20} className="text-light-on-surface-variant" />
+                <h2
+                  className="text-[20px] font-semibold text-light-on-surface"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Initial Approach
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded-xs bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-mono text-[13px]">
+                  Time: {initial.timeComplexity || '—'}
+                </span>
+                <span className="px-2 py-0.5 rounded-xs bg-light-surface-container-low border border-light-outline-variant text-light-on-surface font-mono text-[13px]">
+                  Space: {initial.spaceComplexity || '—'}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-sm leading-relaxed text-light-on-surface whitespace-pre-wrap max-w-prose">
+              {initial.description || (
+                <span className="italic text-light-outline">
+                  No initial approach description recorded.
+                </span>
+              )}
+            </p>
+
+            {initial.mainDifficulty && (
+              <div className="p-4 rounded-lg border border-light-outline-variant bg-light-primary-container/50 flex items-start gap-2.5">
+                <AlertTriangle size={18} className="text-light-primary shrink-0 mt-0.5" />
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-primary-container">
+                    MAIN DIFFICULTY
+                  </span>
+                  <p className="text-sm text-light-on-surface leading-relaxed whitespace-pre-wrap">
+                    {initial.mainDifficulty}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <DriveLinkPill label="INITIAL NOTES" url={initialNotes} />
+          </section>
+
+          {/* 2. Improved Solution Card */}
+          <section
+            className={`p-6 rounded-xl border bg-light-surface-container-lowest flex flex-col gap-4 ${
+              improved.reviewed ? 'border-light-secondary/40' : 'border-light-outline-variant'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles size={20} className="text-light-secondary" />
+                <h2
+                  className="text-[20px] font-semibold text-light-on-surface"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Improved Solution
+                </h2>
+              </div>
+              {improved.reviewed && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-xs bg-light-secondary-container text-light-on-secondary-container font-mono text-[13px]">
+                    Time: {improved.timeComplexity || '—'}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-xs bg-light-secondary-container text-light-on-secondary-container font-mono text-[13px]">
+                    Space: {improved.spaceComplexity || '—'}
+                  </span>
                 </div>
               )}
             </div>
-          </CardBody>
-        </Card>
 
-        {/* 3. Improved Solution */}
-        <Card>
-          <CardHeader
-            title="3. Improved Solution"
-            subtitle={improved.reviewed ? "Optimized solution from editorial or review" : "Not yet reviewed"}
-          />
-          <CardBody>
             {improved.reviewed ? (
-              <div className="space-y-4">
-                <div>
-                  <p className="text-xs text-gray-400 font-medium mb-1">Description</p>
-                  <p className="text-sm text-gray-800 leading-relaxed whitespace-pre-wrap">
-                    {improved.description || <span className="italic text-gray-400">No improved description recorded.</span>}
-                  </p>
-                </div>
-
-                {/* Complexities */}
-                <div className="grid grid-cols-2 gap-2 p-3 bg-gray-50 rounded-lg">
-                  <div>
-                    <p className="text-xs text-gray-400 font-medium">Time Complexity</p>
-                    <p className="text-xs font-mono font-semibold text-emerald-700 mt-0.5">
-                      {improved.timeComplexity || '—'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-400 font-medium">Space Complexity</p>
-                    <p className="text-xs font-mono font-semibold text-emerald-700 mt-0.5">
-                      {improved.spaceComplexity || '—'}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="py-8 text-center space-y-2">
-                <p className="text-sm text-gray-500">No improved solution has been reviewed yet.</p>
-                <p className="text-xs text-gray-400 max-w-xs mx-auto">
-                  You can update this record anytime by clicking "Edit" above when you check optimal solutions.
+              <>
+                <p className="text-sm leading-relaxed text-light-on-surface whitespace-pre-wrap max-w-prose">
+                  {improved.description || (
+                    <span className="italic text-light-outline">
+                      No improved solution description recorded.
+                    </span>
+                  )}
                 </p>
+
+                {keyInsight && (
+                  <div className="p-4 rounded-lg border border-light-secondary/30 bg-light-secondary-container/60 flex items-start gap-2.5">
+                    <Lightbulb size={18} className="text-light-secondary shrink-0 mt-0.5" />
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-secondary-container">
+                        KEY INSIGHT
+                      </span>
+                      <p className="text-sm text-light-on-surface leading-relaxed whitespace-pre-wrap">
+                        {keyInsight}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <DriveLinkPill label="IMPROVED NOTES" url={improvedNotes} />
+              </>
+            ) : (
+              <div className="py-4 text-sm text-light-on-surface-variant">
+                Not yet reviewed. Click{' '}
+                <button
+                  type="button"
+                  onClick={() => navigate(`/problems/${id}/edit`)}
+                  className="font-semibold text-light-secondary hover:underline cursor-pointer"
+                >
+                  Edit Problem
+                </button>{' '}
+                to log an optimal solution and key insight.
               </div>
             )}
-          </CardBody>
-        </Card>
+          </section>
+
+          {/* 3. Mistakes Tagged */}
+          <section className="p-6 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                className="text-[20px] font-semibold text-light-on-surface"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Mistakes Tagged
+              </h2>
+              <span className="font-mono text-[13px] text-light-on-surface-variant tabular-nums">
+                {mistakes.length} tagged
+              </span>
+            </div>
+
+            {mistakes.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {mistakes.map((m, idx) => (
+                  <span
+                    key={m}
+                    className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border text-sm font-semibold ${
+                      idx === 0
+                        ? 'border-light-primary/30 bg-light-primary-container text-light-on-primary-container'
+                        : 'border-light-outline-variant bg-light-surface-container-low text-light-on-surface'
+                    }`}
+                  >
+                    {idx === 0 && <AlertCircle size={15} />}
+                    <span>{m}</span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-light-outline italic">
+                No mistake categories flagged for this problem.
+              </p>
+            )}
+          </section>
+        </div>
+
+        {/* Right Rail (4 cols) */}
+        <aside className="lg:col-span-4 flex flex-col gap-6">
+          <section className="p-6 rounded-xl border border-light-outline-variant bg-light-surface-container-lowest flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                className="text-[20px] font-semibold text-light-on-surface"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Revision Schedule &amp; History
+              </h2>
+              <RotateCcw size={18} className="text-light-secondary shrink-0" />
+            </div>
+
+            {/* next_revision_at summary */}
+            <div className="p-4 rounded-lg bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-surface-variant">
+                  NEXT REVISION
+                </span>
+                <span
+                  className={`font-mono text-[13px] tabular-nums ${
+                    overdueDays > 0 || isDueToday ? 'text-light-primary font-semibold' : 'text-light-on-surface'
+                  }`}
+                >
+                  {nextDate
+                    ? `${nextDate}${overdueDays > 0 ? ` (Overdue ${overdueDays}d)` : isDueToday ? ' (Today)' : ''}`
+                    : 'Not scheduled'}
+                </span>
+              </div>
+              {nextDate && (
+                <span
+                  className={`px-2 py-0.5 rounded-xs text-xs font-semibold uppercase tracking-[0.8px] shrink-0 ${
+                    overdueDays > 0 || isDueToday
+                      ? 'bg-light-primary-container text-light-on-primary-container'
+                      : 'bg-light-secondary-container text-light-on-secondary-container'
+                  }`}
+                >
+                  {overdueDays > 0 || isDueToday ? 'DUE' : 'SCHEDULED'}
+                </span>
+              )}
+            </div>
+
+            {/* Chronological revisions log */}
+            <div className="flex flex-col gap-2.5">
+              <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-on-surface-variant">
+                REVISIONS LOG
+              </span>
+              {revisionHistory.length === 0 ? (
+                <p className="text-sm text-light-outline italic">
+                  No revisions recorded yet. Practice this problem from the Revision Center when due.
+                </p>
+              ) : (
+                <ol className="flex flex-col gap-4 border-l border-light-outline-variant pl-4">
+                  {revisionHistory.map((rev, index) => {
+                    const isGood =
+                      rev.result === 'Remembered' || rev.result === 'Solved Independently';
+                    const isWarn =
+                      rev.result === 'Partially Remembered' || rev.result === 'Solved With Hint';
+
+                    return (
+                      <li key={rev.id || index} className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-light-on-surface">
+                            {rev.result}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-xs text-[11px] font-semibold uppercase tracking-[0.6px] ${
+                              isGood
+                                ? 'bg-light-secondary-container text-light-on-secondary-container'
+                                : isWarn
+                                  ? 'bg-light-primary-container text-light-on-primary-container'
+                                  : 'bg-light-surface-container text-light-on-surface'
+                            }`}
+                          >
+                            Completed
+                          </span>
+                        </div>
+                        <span className="font-mono text-[12px] text-light-on-surface-variant tabular-nums">
+                          {rev.date}
+                        </span>
+                        {rev.notes && (
+                          <p className="text-sm text-light-on-surface-variant leading-relaxed whitespace-pre-wrap">
+                            {rev.notes}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          </section>
+        </aside>
       </div>
 
-      {/* ── 4. KEY INSIGHT ─────────────────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title="4. Key Insight & Lessons Learned"
-          subtitle="Core takeaway to remember for technical interviews"
-        />
-        <CardBody>
-          {keyInsight ? (
-            <div className="p-4 bg-indigo-50/60 border border-indigo-100 rounded-xl flex items-start gap-3">
-              <Lightbulb size={20} className="text-indigo-600 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="text-sm text-indigo-950 font-medium leading-relaxed whitespace-pre-wrap">
-                  {keyInsight}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-gray-400 italic">No key insight recorded for this problem.</p>
-          )}
-        </CardBody>
-      </Card>
-
-      {/* ── 5. GOOGLE DRIVE NOTES LINKS ────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title="5. Google Drive Notes"
-          subtitle="Direct links to your handwritten notes and diagram files"
-        />
-        <CardBody>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <DriveNotesSection title="Initial Approach Notes" url={initialNotes} />
-            <DriveNotesSection title="Improved Solution Notes" url={improvedNotes} />
-          </div>
-        </CardBody>
-      </Card>
-
-      {/* ── 6. SELF-ASSESSMENT ─────────────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title="6. Self-Assessment"
-          subtitle="Confidence rating, independent solving capability, and revision target"
-        />
-        <CardBody>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-            <div>
-              <p className="text-xs text-gray-400 font-medium mb-1.5">Confidence Rating</p>
-              <div className="flex items-center gap-2">
-                <ConfidenceDots rating={assessment.confidenceRating} />
-                <span className="text-xs font-semibold text-gray-700">
-                  {assessment.confidenceRating} / 5
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <p className="text-xs text-gray-400 font-medium mb-1">Independent Solving</p>
-              <p className={`text-sm font-semibold flex items-center gap-1.5 ${assessment.canSolveAgain ? 'text-emerald-700' : 'text-red-600'}`}>
-                {assessment.canSolveAgain ? (
-                  <>
-                    <CheckCircle size={15} /> Can solve independently
-                  </>
-                ) : (
-                  <>
-                    <XCircle size={15} /> Needs guidance / review
-                  </>
-                )}
-              </p>
-            </div>
-
-            <div>
-              <p className="text-xs text-gray-400 font-medium mb-1">Next Revision Target</p>
-              <p className="text-sm font-semibold text-gray-800">
-                {assessment.nextRevisionDate || '—'}
-              </p>
-            </div>
-          </div>
-        </CardBody>
-      </Card>
-
-      {/* ── 7. MISTAKES ENCOUNTERED ────────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title="7. Mistakes & Pitfalls"
-          subtitle="Specific categories where errors or misunderstandings occurred"
-        />
-        <CardBody>
-          {mistakes.length > 0 ? (
-            <div className="flex flex-wrap gap-2">
-              {mistakes.map((m) => (
-                <span
-                  key={m}
-                  className="inline-flex items-center gap-1 px-3 py-1 bg-red-50 text-red-700 border border-red-200 rounded-lg text-xs font-medium"
-                >
-                  <AlertCircle size={12} />
-                  {m}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-gray-400 italic">No mistake categories flagged for this problem.</p>
-          )}
-        </CardBody>
-      </Card>
-
-      {/* ── 8. REVISION HISTORY ────────────────────────────────────────────── */}
-      <Card>
-        <CardHeader
-          title={`8. Revision History (${revisionHistory.length})`}
-          subtitle="Spaced repetition practice records and notes"
-        />
-        <CardBody>
-          {revisionHistory.length === 0 ? (
-            <div className="py-6 text-center">
-              <History size={24} className="mx-auto text-gray-300 mb-2" />
-              <p className="text-sm text-gray-500">No revisions recorded yet.</p>
-              <p className="text-xs text-gray-400 mt-1">
-                You can record your spaced repetition revision from the Revision Center when due.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {revisionHistory.map((rev, index) => (
-                <div key={rev.id || index} className="p-3.5 bg-gray-50/80 border border-gray-100 rounded-xl flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-gray-800">{rev.date}</span>
-                      <span
-                        className={`text-xs px-2 py-0.5 rounded-full font-semibold ${
-                          rev.result === 'Remembered'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : rev.result === 'Partially Remembered'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-red-100 text-red-800'
-                        }`}
-                      >
-                        {rev.result}
-                      </span>
-                    </div>
-                    {rev.notes && (
-                      <p className="text-xs text-gray-600 leading-relaxed whitespace-pre-wrap">
-                        {rev.notes}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </CardBody>
-      </Card>
+      {/* ── Delete Confirmation Modal ──────────────────────────────────────── */}
+      <ConfirmModal
+        isOpen={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={handleDelete}
+        title="Delete Problem"
+        message={`Are you sure you want to permanently delete "${problem.title}"? All associated revision history will be removed.`}
+        confirmLabel={deleting ? 'Deleting…' : 'Delete'}
+        danger
+      />
     </div>
   );
 }

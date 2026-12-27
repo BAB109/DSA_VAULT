@@ -14,19 +14,19 @@ export function DifficultyBadge({ difficulty }) {
 export function StatusBadge({ status }) {
   const map = {
     // New status values
-    'Solved Independently': 'bg-emerald-100 text-emerald-700',
-    'Solved With Hint':     'bg-blue-100 text-blue-700',
-    'Solved With Help':     'bg-amber-100 text-amber-700',
-    'Unable To Solve':      'bg-gray-100 text-gray-600',
+    'Solved Independently': 'bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/15',
+    'Solved With Hint':     'bg-amber-100/80 text-amber-900 border border-amber-300/60',
+    'Solved With Help':     'bg-light-surface-container text-light-on-surface border border-light-outline-variant',
+    'Unable To Solve':      'bg-light-error-container text-light-on-error-container border border-light-error/20',
     // Legacy fallbacks (keep for any old data)
-    'Solved':               'bg-emerald-100 text-emerald-700',
-    'Partially Solved':     'bg-amber-100 text-amber-700',
-    'Attempted':            'bg-blue-100 text-blue-700',
-    'Unsolved':             'bg-gray-100 text-gray-600',
+    'Solved':               'bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/15',
+    'Partially Solved':     'bg-amber-100/80 text-amber-900 border border-amber-300/60',
+    'Attempted':            'bg-light-surface-container text-light-on-surface border border-light-outline-variant',
+    'Unsolved':             'bg-light-error-container text-light-on-error-container border border-light-error/20',
   };
-  const cls = map[status] ?? 'bg-gray-100 text-gray-600';
+  const cls = map[status] ?? 'bg-light-surface-container text-light-on-surface-variant border border-light-outline-variant';
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${cls}`}>
+    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${cls}`}>
       {status}
     </span>
   );
@@ -34,11 +34,11 @@ export function StatusBadge({ status }) {
 
 export function ReviewBadge({ reviewed }) {
   return reviewed ? (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-700">
+    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/15">
       <span>✓</span> Reviewed
     </span>
   ) : (
-    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-500">
+    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-light-surface-container-low text-light-on-surface-variant border border-light-outline-variant">
       Not Reviewed
     </span>
   );
@@ -46,7 +46,7 @@ export function ReviewBadge({ reviewed }) {
 
 export function TopicTag({ label }) {
   return (
-    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100">
+    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-light-surface-container-low text-light-on-surface border border-light-outline-variant">
       {label}
     </span>
   );
@@ -58,7 +58,7 @@ export function ConfidenceDots({ rating }) {
       {[1, 2, 3, 4, 5].map((i) => (
         <div
           key={i}
-          className={`w-2.5 h-2.5 rounded-full ${i <= rating ? 'bg-indigo-500' : 'bg-gray-200'}`}
+          className={`w-2.5 h-2.5 rounded-full ${i <= rating ? 'bg-light-secondary' : 'bg-light-surface-container-high'}`}
         />
       ))}
     </div>

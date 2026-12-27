@@ -47,19 +47,19 @@ function activityLabel(activity) {
 }
 
 function activityColor(activity) {
-  if (activity === 'completed') return 'text-emerald-600';
-  if (activity === 'checklist_updated') return 'text-indigo-600';
-  return 'text-blue-500';
+  if (activity === 'completed') return 'text-light-secondary';
+  if (activity === 'checklist_updated') return 'text-light-primary';
+  return 'text-light-on-surface-variant';
 }
 
 // ── Progress ring ─────────────────────────────────────────────────────────────
-function ProgressRing({ value, max, size = 80, strokeWidth = 7, color = '#4f46e5' }) {
+function ProgressRing({ value, max, size = 80, strokeWidth = 7, color = '#B83B23' }) {
   const r = (size - strokeWidth) / 2;
   const circ = 2 * Math.PI * r;
   const pct = max > 0 ? Math.min(1, value / max) : 0;
   return (
     <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
-      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#e5e7eb" strokeWidth={strokeWidth} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#DED8CC" strokeWidth={strokeWidth} />
       <circle
         cx={size / 2} cy={size / 2} r={r} fill="none"
         stroke={color} strokeWidth={strokeWidth}
@@ -453,10 +453,16 @@ export default function CSFundamentalsDaily() {
   return (
     <div className="space-y-6 min-w-0">
       {/* Page header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-6 border-b border-light-outline-variant">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight flex items-center gap-2">
-            <Flame size={24} className="text-orange-500" />
+          <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary block mb-1">
+            CS DAILY LEARNING
+          </span>
+          <h1
+            className="text-[28px] lg:text-[34px] font-semibold text-light-on-surface tracking-tight flex items-center gap-2.5"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            <Flame size={26} className="text-light-primary" />
             Today's Learning
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-1">

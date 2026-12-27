@@ -36,10 +36,10 @@ function LanguageBadge({ language }) {
 // ── Status badge ────────────────────────────────────────────────────────────
 function StatusBadge({ status, isOptional, isDemo }) {
   const map = {
-    completed: 'bg-emerald-100 text-emerald-700 border border-emerald-200',
-    active:    'bg-indigo-100 text-indigo-700 border border-indigo-200',
-    unlocked:  'bg-indigo-100 text-indigo-700 border border-indigo-200',
-    locked:    isDemo ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-gray-100 text-gray-500 border border-gray-200',
+    completed: 'bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/20',
+    active:    'bg-light-primary-container text-light-on-primary-container border border-light-primary/20',
+    unlocked:  'bg-light-primary-container text-light-on-primary-container border border-light-primary/20',
+    locked:    isDemo ? 'bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/20' : 'bg-light-surface-container-low text-light-outline border border-light-outline-variant',
   };
   const label = {
     completed: '✓ Completed',
@@ -62,10 +62,10 @@ function StatusBadge({ status, isOptional, isDemo }) {
 }
 
 // ── Progress bar ─────────────────────────────────────────────────────────────
-function ProgressBar({ value, max, color = 'bg-indigo-600' }) {
+function ProgressBar({ value, max, color = 'bg-light-primary' }) {
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
-    <div className="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
+    <div className="w-full bg-light-surface-container-high rounded-full h-2 overflow-hidden">
       <div
         className={`h-2 rounded-full transition-all duration-500 ${color}`}
         style={{ width: `${pct}%` }}
@@ -87,30 +87,30 @@ function TopicRow({ topic, onOpen, isDemo }) {
     <div
       className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
         isLocked
-          ? 'opacity-70 cursor-not-allowed bg-gray-50/50'
-          : 'hover:bg-indigo-50/70 cursor-pointer'
-      } ${isActive ? 'bg-indigo-50 ring-1 ring-indigo-200' : ''}`}
+          ? 'opacity-70 cursor-not-allowed bg-light-surface-container-low/50'
+          : 'hover:bg-light-surface-container-low cursor-pointer'
+      } ${isActive ? 'bg-light-primary-container/50 ring-1 ring-light-primary/30' : ''}`}
       onClick={() => (!isLocked || isDemo) && onOpen(topic.id)}
     >
       <div className="shrink-0">
         {isCompleted ? (
-          <CheckCircle size={18} className="text-emerald-500" />
+          <CheckCircle size={18} className="text-light-secondary" />
         ) : isActive ? (
-          <Zap size={18} className="text-indigo-600" />
+          <Zap size={18} className="text-light-primary" />
         ) : isDemo ? (
-          <BookOpen size={18} className="text-indigo-500" />
+          <BookOpen size={18} className="text-light-secondary" />
         ) : (
-          <Lock size={18} className="text-gray-400" />
+          <Lock size={18} className="text-light-outline" />
         )}
       </div>
 
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
-          <p className={`text-sm font-medium ${isLocked ? 'text-gray-500' : 'text-gray-900'}`}>
+          <p className={`text-sm font-medium ${isLocked ? 'text-light-outline' : 'text-light-on-surface'}`}>
             {topic.title}
           </p>
           {topic.stage && (
-            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
+            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-light-primary-container text-light-on-primary-container border border-light-primary/20">
               {topic.stage}
             </span>
           )}
@@ -315,10 +315,16 @@ export default function CSFundamentals() {
   return (
     <div className="space-y-6 min-w-0">
       {/* Page header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-1">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-6 border-b border-light-outline-variant">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight flex items-center gap-2">
-            <GraduationCap size={26} className="text-indigo-600" />
+          <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary block mb-1">
+            CS FUNDAMENTALS
+          </span>
+          <h1
+            className="text-[28px] lg:text-[34px] font-semibold text-light-on-surface tracking-tight flex items-center gap-2.5"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            <GraduationCap size={28} className="text-light-primary" />
             CS Fundamentals & Placement Prep
           </h1>
           <p className="text-xs sm:text-sm text-gray-500 mt-1">

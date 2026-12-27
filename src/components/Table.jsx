@@ -50,21 +50,21 @@ export function Table({
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="border-b border-gray-200">
+          <tr className="border-b border-light-outline-variant">
             {columns.map((col) => (
               <th
                 key={col.key}
-                className={`px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap
-                  ${col.sortable ? 'cursor-pointer select-none hover:text-gray-800' : ''}`}
+                className={`px-4 py-3 text-left text-xs font-semibold text-light-on-surface-variant uppercase tracking-wide whitespace-nowrap
+                  ${col.sortable ? 'cursor-pointer select-none hover:text-light-on-surface' : ''}`}
                 style={col.width ? { width: col.width } : {}}
                 onClick={col.sortable ? () => handleSort(col.key) : undefined}
               >
                 <div className="flex items-center gap-1">
                   {col.label}
                   {col.sortable && (
-                    <span className="text-gray-300">
+                    <span className="text-light-outline">
                       {sortKey === col.key
-                        ? sortDir === 'asc' ? <ChevronUp size={12} className="text-indigo-600" /> : <ChevronDown size={12} className="text-indigo-600" />
+                        ? sortDir === 'asc' ? <ChevronUp size={12} className="text-light-secondary" /> : <ChevronDown size={12} className="text-light-secondary" />
                         : <ChevronsUpDown size={12} />
                       }
                     </span>
@@ -74,15 +74,15 @@ export function Table({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
+        <tbody className="divide-y divide-light-outline-variant/60">
           {sorted.map((row, idx) => (
             <tr
               key={row.id ?? idx}
-              className={`hover:bg-gray-50 transition-colors ${onRowClick ? 'cursor-pointer' : ''}`}
+              className={`hover:bg-light-surface-container-low/70 transition-colors ${onRowClick ? 'cursor-pointer' : ''}`}
               onClick={() => onRowClick?.(row)}
             >
               {columns.map((col) => (
-                <td key={col.key} className="px-4 py-3 text-gray-700 whitespace-nowrap">
+                <td key={col.key} className="px-4 py-3 text-light-on-surface whitespace-nowrap">
                   {col.render ? col.render(row) : row[col.key]}
                 </td>
               ))}
@@ -105,7 +105,7 @@ export function SearchInput({ value, onChange, placeholder = 'Search...' }) {
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="pl-9 pr-4 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 w-full bg-white"
+        className="pl-9 pr-4 py-2 text-sm border border-light-outline-variant rounded-lg focus:outline-none focus:border-light-secondary focus:ring-1 focus:ring-light-secondary w-full bg-light-surface-container-lowest text-light-on-surface placeholder-light-outline"
       />
     </div>
   );
@@ -116,7 +116,7 @@ export function FilterSelect({ value, onChange, options, placeholder = 'All' }) 
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500 bg-white text-gray-700"
+      className="px-3 py-2 text-sm border border-light-outline-variant rounded-lg focus:outline-none focus:border-light-secondary bg-light-surface-container-lowest text-light-on-surface cursor-pointer"
     >
       <option value="">{placeholder}</option>
       {options.map((opt) => (
@@ -135,7 +135,7 @@ export function Pagination({ page, totalPages, onPageChange }) {
       <button
         disabled={page === 1}
         onClick={() => onPageChange(page - 1)}
-        className="px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
+        className="px-3 py-1.5 border border-light-outline-variant rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
       >
         ←
       </button>
@@ -143,7 +143,7 @@ export function Pagination({ page, totalPages, onPageChange }) {
         <button
           key={p}
           onClick={() => onPageChange(p)}
-          className={`w-8 h-8 rounded-lg text-sm font-medium ${p === page ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:bg-gray-100'}`}
+          className={`w-8 h-8 rounded-lg text-sm font-medium cursor-pointer ${p === page ? 'bg-light-primary text-light-on-primary' : 'text-light-on-surface-variant hover:bg-light-surface-container-low'}`}
         >
           {p}
         </button>
@@ -151,7 +151,7 @@ export function Pagination({ page, totalPages, onPageChange }) {
       <button
         disabled={page === totalPages}
         onClick={() => onPageChange(page + 1)}
-        className="px-3 py-1.5 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
+        className="px-3 py-1.5 border border-light-outline-variant rounded-lg text-light-on-surface-variant hover:bg-light-surface-container-low disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
       >
         →
       </button>

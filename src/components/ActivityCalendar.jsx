@@ -2,11 +2,11 @@ import { useState, useRef, useEffect } from 'react';
 import { Calendar, Flame, CheckCircle, RotateCcw } from 'lucide-react';
 
 const LEVEL_CLASSES = {
-  0: 'bg-gray-100 border-gray-200/70 text-gray-400',
-  1: 'bg-emerald-200 border-emerald-300 text-emerald-800',
-  2: 'bg-emerald-400 border-emerald-500 text-emerald-950',
-  3: 'bg-emerald-600 border-emerald-700 text-white',
-  4: 'bg-emerald-800 border-emerald-900 text-white',
+  0: 'bg-light-surface-container-low border-light-outline-variant text-light-outline',
+  1: 'bg-[#C4DFD3] border-[#9EC8B6] text-light-on-secondary-container',
+  2: 'bg-[#73B59B] border-[#52997D] text-light-on-secondary-container',
+  3: 'bg-light-secondary border-[#0F3D2D] text-white',
+  4: 'bg-light-on-secondary-container border-panel-dark text-white',
 };
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -75,20 +75,20 @@ export default function ActivityCalendar({ calendar }) {
   return (
     <div className="space-y-3" ref={containerRef}>
       {/* Calendar Top Stats Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 text-xs border-b border-gray-100 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs border-b border-light-outline-variant/60 pb-3">
         <div className="flex items-center gap-2">
-          <Calendar size={16} className="text-indigo-600" />
-          <span className="font-bold text-gray-900">
+          <Calendar size={16} className="text-light-secondary" />
+          <span className="font-bold text-light-on-surface">
             {totalActivitiesYear} activities in the past year
           </span>
         </div>
-        <div className="flex items-center gap-4 text-gray-600">
+        <div className="flex items-center gap-4 text-light-on-surface-variant">
           <span className="flex items-center gap-1">
-            <CheckCircle size={14} className="text-emerald-500" />
+            <CheckCircle size={14} className="text-light-secondary" />
             <strong>{activeDaysCount}</strong> active days
           </span>
           <span className="flex items-center gap-1">
-            <Flame size={14} className="text-orange-500" />
+            <Flame size={14} className="text-light-primary" />
             Longest streak: <strong>{longestStreak}d</strong>
           </span>
         </div>
@@ -99,24 +99,24 @@ export default function ActivityCalendar({ calendar }) {
         {/* Floating Tooltip */}
         {activeCell && (
           <div
-            className="absolute z-30 pointer-events-none -translate-x-1/2 -translate-y-full mb-2 bg-gray-900 text-white text-xs rounded-lg px-3 py-1.5 shadow-lg whitespace-nowrap transition-all"
+            className="absolute z-30 pointer-events-none -translate-x-1/2 -translate-y-full mb-2 bg-panel-dark text-on-panel-dark text-xs rounded-lg px-3 py-1.5 border border-panel-dark-line whitespace-nowrap transition-all"
             style={{
               left: `${hoverPosition.x}px`,
               top: `${hoverPosition.y}px`,
             }}
           >
-            <p className="font-bold text-white">
+            <p className="font-bold text-on-panel-dark">
               {activeCell.count === 0
                 ? 'No activity'
                 : `${activeCell.count} ${activeCell.count === 1 ? 'activity' : 'activities'}`}
             </p>
-            <p className="text-2xs text-gray-300 mt-0.5">{activeCell.formattedDate}</p>
+            <p className="text-2xs text-on-panel-dark-muted mt-0.5">{activeCell.formattedDate}</p>
             {activeCell.count > 0 && (
-              <p className="text-2xs text-emerald-300 mt-0.5">
+              <p className="text-2xs text-[#8AD0B3] mt-0.5">
                 {activeCell.problemsCount} solved · {activeCell.revisionsCount} revised
               </p>
             )}
-            <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-gray-900" />
+            <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-panel-dark" />
           </div>
         )}
 
@@ -175,8 +175,8 @@ export default function ActivityCalendar({ calendar }) {
                       className={`w-3 h-3 rounded-2xs border transition-transform duration-100 ${
                         isFuture
                           ? 'bg-transparent border-transparent cursor-default'
-                          : `${LEVEL_CLASSES[cell.level]} hover:scale-125 focus:scale-125 focus:ring-2 focus:ring-indigo-500 focus:outline-none cursor-pointer`
-                      } ${cell.isToday ? 'ring-1 ring-indigo-500' : ''}`}
+                          : `${LEVEL_CLASSES[cell.level]} hover:scale-125 focus:scale-125 focus:ring-2 focus:ring-light-secondary focus:outline-none cursor-pointer`
+                      } ${cell.isToday ? 'ring-1 ring-light-primary' : ''}`}
                     />
                   );
                 })}
@@ -187,18 +187,18 @@ export default function ActivityCalendar({ calendar }) {
       </div>
 
       {/* Heatmap Legend & Keyboard Instruction */}
-      <div className="flex flex-wrap items-center justify-between text-2xs text-gray-500 pt-2 border-t border-gray-100 gap-2">
-        <span className="text-gray-400">
-          Tip: Use <kbd className="px-1 py-0.5 bg-gray-100 border border-gray-200 rounded text-2xs font-mono">Arrow keys</kbd> to explore days
+      <div className="flex flex-wrap items-center justify-between text-2xs text-light-on-surface-variant pt-2 border-t border-light-outline-variant/60 gap-2">
+        <span className="text-light-outline">
+          Tip: Use <kbd className="px-1 py-0.5 bg-light-surface-container-low border border-light-outline-variant rounded text-2xs font-mono">Arrow keys</kbd> to explore days
         </span>
         <div className="flex items-center gap-1.5">
-          <span className="text-gray-400 mr-0.5">Less</span>
-          <span className="w-2.5 h-2.5 rounded-2xs border bg-gray-100 border-gray-200/70" title="0 activities" />
-          <span className="w-2.5 h-2.5 rounded-2xs border bg-emerald-200 border-emerald-300" title="1-2 activities" />
-          <span className="w-2.5 h-2.5 rounded-2xs border bg-emerald-400 border-emerald-500" title="3-4 activities" />
-          <span className="w-2.5 h-2.5 rounded-2xs border bg-emerald-600 border-emerald-700" title="5-6 activities" />
-          <span className="w-2.5 h-2.5 rounded-2xs border bg-emerald-800 border-emerald-900" title="7+ activities" />
-          <span className="text-gray-400 ml-0.5">More</span>
+          <span className="text-light-outline mr-0.5">Less</span>
+          <span className="w-2.5 h-2.5 rounded-2xs border bg-light-surface-container-low border-light-outline-variant" title="0 activities" />
+          <span className="w-2.5 h-2.5 rounded-2xs border bg-[#C4DFD3] border-[#9EC8B6]" title="1-2 activities" />
+          <span className="w-2.5 h-2.5 rounded-2xs border bg-[#73B59B] border-[#52997D]" title="3-4 activities" />
+          <span className="w-2.5 h-2.5 rounded-2xs border bg-light-secondary border-[#0F3D2D]" title="5-6 activities" />
+          <span className="w-2.5 h-2.5 rounded-2xs border bg-light-on-secondary-container border-panel-dark" title="7+ activities" />
+          <span className="text-light-outline ml-0.5">More</span>
         </div>
       </div>
     </div>

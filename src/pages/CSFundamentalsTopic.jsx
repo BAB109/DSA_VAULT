@@ -15,13 +15,13 @@ function MiniProgress({ value, max }) {
   const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
   return (
     <div className="flex items-center gap-2">
-      <div className="flex-1 bg-gray-200 rounded-full h-1.5 overflow-hidden">
+      <div className="flex-1 bg-light-surface-container-high rounded-full h-1.5 overflow-hidden">
         <div
-          className="h-1.5 bg-indigo-500 rounded-full transition-all duration-500"
+          className="h-1.5 bg-light-primary rounded-full transition-all duration-500"
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="text-xs text-gray-500 shrink-0">{pct}%</span>
+      <span className="text-xs text-light-on-surface-variant shrink-0">{pct}%</span>
     </div>
   );
 }
@@ -30,27 +30,27 @@ function MiniProgress({ value, max }) {
 function TopicStatusBadge({ status, isDemo }) {
   if (status === 'completed') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200">
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/20">
         <CheckCircle size={12} /> Completed
       </span>
     );
   }
   if (status === 'active') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 border border-indigo-200">
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-light-primary-container text-light-on-primary-container border border-light-primary/20">
         <Zap size={12} /> In Progress
       </span>
     );
   }
   if (isDemo) {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700 border border-blue-200">
+      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-light-secondary-container text-light-on-secondary-container border border-light-secondary/20">
         <BookOpen size={12} /> Unlocked (Demo)
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-600 border border-gray-200">
+    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-light-surface-container-low text-light-outline border border-light-outline-variant">
       <Lock size={12} /> Locked
     </span>
   );
@@ -74,10 +74,10 @@ function ChecklistItem({ item, disabled, onToggle }) {
     <button
       onClick={handleToggle}
       disabled={disabled || loading}
-      className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border transition-colors ${
+      className={`w-full flex items-start gap-3 text-left p-3 rounded-lg border transition-colors cursor-pointer ${
         item.checked
-          ? 'bg-emerald-50 border-emerald-200'
-          : 'bg-gray-50 border-gray-200 hover:bg-indigo-50 hover:border-indigo-200'
+          ? 'bg-light-secondary-container/70 border-light-secondary/30'
+          : 'bg-light-surface-container-low border-light-outline-variant hover:bg-light-primary-container/40 hover:border-light-primary/30'
       } ${disabled ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
     >
       <div className="shrink-0 mt-0.5">
@@ -415,9 +415,14 @@ export default function CSFundamentalsTopic() {
               )}
             </div>
 
-            <h1 className="text-xl sm:text-2xl font-bold text-gray-900 leading-tight">{topic.title}</h1>
+            <h1
+              className="text-[26px] sm:text-[32px] font-semibold text-light-on-surface leading-tight tracking-tight"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              {topic.title}
+            </h1>
             {topic.description && (
-              <p className="text-sm text-gray-600 mt-2 leading-relaxed">{topic.description}</p>
+              <p className="text-sm text-light-on-surface-variant mt-2 leading-relaxed">{topic.description}</p>
             )}
 
             <div className="flex items-center gap-3 mt-4 flex-wrap">

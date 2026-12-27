@@ -211,12 +211,22 @@ router.get('/problems', authenticateToken, async (req, res) => {
       whereClauses.push(`p.next_revision_at IS NOT NULL AND p.next_revision_at > $${params.length}`);
     }
     if (topic) {
-      params.push(topic);
-      whereClauses.push(`EXISTS (
-        SELECT 1 FROM problem_topics pt
-        JOIN topics t ON pt.topic_id = t.id
-        WHERE pt.problem_id = p.id AND t.name = $${params.length}
-      )`);
+      const topicList = String(topic).split(',').map((t) => t.trim()).filter(Boolean);
+      if (topicList.length === 1) {
+        params.push(topicList[0]);
+        whereClauses.push(`EXISTS (
+          SELECT 1 FROM problem_topics pt
+          JOIN topics t ON pt.topic_id = t.id
+          WHERE pt.problem_id = p.id AND t.name = $${params.length}
+        )`);
+      } else if (topicList.length > 1) {
+        params.push(topicList);
+        whereClauses.push(`EXISTS (
+          SELECT 1 FROM problem_topics pt
+          JOIN topics t ON pt.topic_id = t.id
+          WHERE pt.problem_id = p.id AND t.name = ANY($${params.length}::text[])
+        )`);
+      }
     }
 
     const whereStr = whereClauses.length ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -225,6 +235,10 @@ router.get('/problems', authenticateToken, async (req, res) => {
     let orderBy = 'p.solved_at DESC, p.created_at DESC';
     if (sort === 'oldest') {
       orderBy = 'p.solved_at ASC, p.created_at ASC';
+    } else if (sort === 'next_revision_at') {
+      orderBy = 'p.next_revision_at ASC NULLS LAST, p.solved_at DESC';
+    } else if (sort === 'confidence_level') {
+      orderBy = 'p.confidence_level ASC NULLS LAST, p.solved_at DESC';
     } else if (sort === 'title_asc' || sort === 'title') {
       orderBy = 'p.title ASC';
     } else if (sort === 'difficulty') {
@@ -313,7 +327,8 @@ router.get('/problems', authenticateToken, async (req, res) => {
       results = results.filter(p => p.status === status);
     }
     if (topic) {
-      results = results.filter(p => p.topics.includes(topic));
+      const topicList = String(topic).split(',').map((t) => t.trim()).filter(Boolean);
+      results = results.filter((p) => p.topics.some((t) => topicList.includes(t)));
     }
     if (reviewed !== undefined && reviewed !== '') {
       const isRev = reviewed === 'true' || reviewed === true;
@@ -330,6 +345,14 @@ router.get('/problems', authenticateToken, async (req, res) => {
     // Sort
     if (sort === 'oldest') {
       results.sort((a, b) => new Date(a.solvingDate) - new Date(b.solvingDate));
+    } else if (sort === 'next_revision_at') {
+      results.sort((a, b) => {
+        const da = a.assessment?.nextRevisionDate || '9999-12-31';
+        const db = b.assessment?.nextRevisionDate || '9999-12-31';
+        return da.localeCompare(db);
+      });
+    } else if (sort === 'confidence_level') {
+      results.sort((a, b) => (a.assessment?.confidenceRating ?? 99) - (b.assessment?.confidenceRating ?? 99));
     } else if (sort === 'title_asc' || sort === 'title') {
       results.sort((a, b) => a.title.localeCompare(b.title));
     } else if (sort === 'difficulty') {

@@ -1,97 +1,65 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { format } from 'date-fns';
 import {
-  Clock, FileCode2, Play, Pause, RotateCcw,
-  PlusCircle, BookOpen, ChevronDown, Sparkles, X,
-  Maximize2, Minimize2, Copy, Check, ListTodo, Plus,
-  ExternalLink
+  Timer, CheckCircle2, RotateCcw, Lightbulb, FileEdit,
+  ChevronDown, Plus, Check, ExternalLink
 } from 'lucide-react';
 import { useTimer } from '../../context/TimerContext';
-
-const QUICK_SNIPPETS = [
-  {
-    name: 'Binary Search',
-    code: `let l = 0, r = nums.length - 1;
-while (l <= r) {
-  const m = l + Math.floor((r - l) / 2);
-  if (nums[m] === target) return m;
-  else if (nums[m] < target) l = m + 1;
-  else r = m - 1;
-}`,
-  },
-  {
-    name: 'BFS Level Order',
-    code: `const q = [root];
-while (q.length) {
-  const levelSize = q.length;
-  for (let i = 0; i < levelSize; i++) {
-    const node = q.shift();
-    if (node.left) q.push(node.left);
-    if (node.right) q.push(node.right);
-  }
-}`,
-  },
-];
+import { problemService } from '../../services/problemService';
 
 const TASKS_STORAGE_KEY = 'dsa_daily_tasks_v1';
+const SCRATCHPAD_STORAGE_KEY = 'dsa_quick_scratchpad_v1';
+
+const DAILY_TIPS = [
+  'On tree DP problems, separate what a node returns to its parent (a single downward branch) from the global best updated inside the traversal.',
+  'Before coding a sliding window, write down the exact invariant that makes the window invalid so the inner while-loop writes itself.',
+  'For shortest-path problems on unweighted graphs, always reach for BFS first; reserve Dijkstra for non-negative weighted edges.',
+];
 
 export default function FloatingQuickWidget() {
   const [isOpen, setIsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('tasks'); // 'tasks' | 'timer' | 'notes' | 'shortcuts'
-  const [copiedSnippet, setCopiedSnippet] = useState(null);
+  const [activeTab, setActiveTab] = useState('timer'); // 'timer' | 'tasks' | 'revision' | 'tip' | 'scratchpad'
+  const [presetMins, setPresetMins] = useState(25);
   const [tasks, setTasks] = useState([]);
   const [quickTaskText, setQuickTaskText] = useState('');
+  const [dueProblems, setDueProblems] = useState([]);
+  const [tipIndex, setTipIndex] = useState(0);
+  const [scratchpad, setScratchpad] = useState(() => {
+    try {
+      return localStorage.getItem(SCRATCHPAD_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
-  const {
-    mode,
-    seconds,
-    isRunning,
-    startTimer,
-    pauseTimer,
-    resetTimer,
-    formatTime,
-    getElapsedMinutes,
-  } = useTimer();
-
-  const navigate = useNavigate();
+  const { isRunning, startTimer, pauseTimer, resetTimer, formatTime } = useTimer();
   const location = useLocation();
+  const navigate = useNavigate();
 
-  // Load tasks on open
   useEffect(() => {
     try {
       const saved = localStorage.getItem(TASKS_STORAGE_KEY);
-      if (saved) {
-        setTasks(JSON.parse(saved));
-      }
+      if (saved) setTasks(JSON.parse(saved));
     } catch {
-      // fallback
+      // ignore
     }
   }, [isOpen]);
 
-  const toggleTask = (id) => {
-    const updated = tasks.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t));
-    setTasks(updated);
-    localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(updated));
-  };
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'revision') return;
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    problemService
+      .getAll({ revision: 'due', limit: 5 })
+      .then((res) => {
+        const list = Array.isArray(res) ? res : (res?.data || []);
+        setDueProblems(
+          list.filter((p) => p.assessment?.nextRevisionDate && p.assessment.nextRevisionDate <= todayStr)
+        );
+      })
+      .catch(() => {});
+  }, [isOpen, activeTab]);
 
-  const addQuickTask = (e) => {
-    e.preventDefault();
-    if (!quickTaskText.trim()) return;
-    const newTask = {
-      id: `t-${Date.now()}`,
-      text: quickTaskText.trim(),
-      category: 'Practice',
-      priority: 'medium',
-      completed: false,
-      createdAt: new Date().toISOString(),
-    };
-    const updated = [newTask, ...tasks];
-    setTasks(updated);
-    localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(updated));
-    setQuickTaskText('');
-  };
-
-  // If on login, register, or dedicated widget page, don't show floating widget
   if (
     location.pathname === '/login' ||
     location.pathname === '/register' ||
@@ -100,306 +68,434 @@ export default function FloatingQuickWidget() {
     return null;
   }
 
-  const handleLogFromTimer = () => {
-    pauseTimer();
-    const mins = getElapsedMinutes();
-    setIsOpen(false);
-    navigate(`/add?timeTaken=${mins}`, { state: { timeTaken: String(mins) } });
+  const handleScratchpadChange = (val) => {
+    setScratchpad(val);
+    try {
+      localStorage.setItem(SCRATCHPAD_STORAGE_KEY, val);
+    } catch {
+      // ignore
+    }
   };
 
-  const copySnippet = (code, name) => {
-    navigator.clipboard.writeText(code);
-    setCopiedSnippet(name);
-    setTimeout(() => setCopiedSnippet(null), 1500);
+  const toggleTask = (id) => {
+    const updated = tasks.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t));
+    setTasks(updated);
+    try {
+      localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
   };
 
-  const completedCount = tasks.filter((t) => t.completed).length;
+  const addQuickTask = (e) => {
+    e.preventDefault();
+    if (!quickTaskText.trim()) return;
+    const updated = [
+      ...tasks,
+      {
+        id: `t-${Date.now()}`,
+        text: quickTaskText.trim(),
+        category: 'Study',
+        completed: false,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    setTasks(updated);
+    try {
+      localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    setQuickTaskText('');
+  };
+
+  const handleQuickRevise = async (problemId, result) => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    try {
+      await problemService.recordRevision(problemId, { date: todayStr, result, notes: '' });
+      setDueProblems((prev) => prev.filter((p) => p.id !== problemId));
+    } catch {
+      // ignore
+    }
+  };
+
+  const completedTasks = tasks.filter((t) => t.completed).length;
+
+  const tabs = [
+    { id: 'timer', label: 'Timer', icon: Timer },
+    { id: 'tasks', label: 'Tasks', icon: CheckCircle2 },
+    { id: 'revision', label: 'Revise', icon: RotateCcw },
+    { id: 'tip', label: 'Tip', icon: Lightbulb },
+    { id: 'scratchpad', label: 'Notes', icon: FileEdit },
+  ];
 
   return (
-    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40">
-      {/* Popover Card */}
+    <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-2">
+      {/* 360x480 Quick Vault Mini-Drawer */}
       {isOpen && (
-        <div className="mb-3 w-80 sm:w-92 bg-white border border-gray-200 rounded-2xl shadow-2xl overflow-hidden animate-fadeIn flex flex-col">
+        <div className="w-[360px] h-[480px] max-w-[calc(100vw-2rem)] flex flex-col rounded-xl border border-light-outline-variant bg-light-surface-container-lowest overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 bg-gray-900 text-white">
+          <header className="bg-panel-dark text-on-panel-dark ruled-notebook px-4 py-2.5 flex items-center justify-between border-b border-panel-dark-line shrink-0">
             <div className="flex items-center gap-2">
-              <span className="flex h-2 w-2 relative">
-                {isRunning && (
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                )}
-                <span className={`relative inline-flex rounded-full h-2 w-2 ${isRunning ? 'bg-emerald-500' : 'bg-gray-400'}`} />
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  isRunning ? 'bg-light-secondary' : 'bg-light-primary'
+                }`}
+                aria-hidden="true"
+              />
+              <span
+                className="text-[18px] font-bold text-on-panel-dark"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Quick Vault
               </span>
-              <span className="text-xs font-bold tracking-tight">DSA Quick Widget</span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => {
                   setIsOpen(false);
                   navigate('/widget/tasks');
                 }}
-                title="Open Standalone Widget"
-                className="text-gray-400 hover:text-white p-1 rounded transition-colors"
+                title="Open Daily Tasks"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-sm text-on-panel-dark-muted hover:bg-panel-dark-line hover:text-on-panel-dark transition-colors cursor-pointer"
               >
-                <ExternalLink size={14} />
+                <ExternalLink size={15} />
               </button>
               <button
+                type="button"
+                aria-label="Minimize quick widget"
                 onClick={() => setIsOpen(false)}
-                className="text-gray-400 hover:text-white p-1 rounded transition-colors"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-sm text-on-panel-dark-muted hover:bg-panel-dark-line hover:text-on-panel-dark transition-colors cursor-pointer"
               >
-                <X size={15} />
+                <ChevronDown size={18} />
               </button>
             </div>
-          </div>
+          </header>
 
-          {/* Tab Navigation */}
-          <div className="flex border-b border-gray-100 bg-gray-50/60 p-1">
-            <button
-              onClick={() => setActiveTab('tasks')}
-              className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'tasks'
-                  ? 'bg-white text-indigo-600 shadow-2xs font-bold'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              ✅ Tasks {tasks.length > 0 && `(${completedCount}/${tasks.length})`}
-            </button>
-            <button
-              onClick={() => setActiveTab('timer')}
-              className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'timer'
-                  ? 'bg-white text-indigo-600 shadow-2xs font-bold'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              ⏱️ Timer
-            </button>
-            <button
-              onClick={() => setActiveTab('notes')}
-              className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'notes'
-                  ? 'bg-white text-indigo-600 shadow-2xs font-bold'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              📝 Sheet
-            </button>
-            <button
-              onClick={() => setActiveTab('shortcuts')}
-              className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                activeTab === 'shortcuts'
-                  ? 'bg-white text-indigo-600 shadow-2xs font-bold'
-                  : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              🚀 Jump
-            </button>
-          </div>
+          {/* 5-Tab Mini-Drawer Navigation */}
+          <nav
+            aria-label="Quick widget tabs"
+            className="grid grid-cols-5 border-b border-light-outline-variant bg-light-surface-container-low shrink-0"
+          >
+            {tabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-2 border-b-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'border-light-primary text-light-primary bg-light-surface-container-lowest'
+                      : 'border-transparent text-light-on-surface-variant hover:text-light-on-surface'
+                  }`}
+                >
+                  <Icon size={17} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-          {/* Tab Content */}
-          <div className="p-3.5">
-            {/* TASKS TAB */}
+          {/* Tab Panels */}
+          <div className="flex-1 overflow-y-auto p-4 flex flex-col">
+            {/* 1. Focus Timer */}
+            {activeTab === 'timer' && (
+              <section className="flex-1 flex flex-col justify-between gap-4">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary">
+                    FOCUS TIMER
+                  </span>
+                  <span className="text-sm text-light-on-surface-variant">
+                    Deep problem-solving session
+                  </span>
+                </div>
+
+                <div className="p-6 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex flex-col items-center justify-center gap-3">
+                  <span
+                    className="text-[44px] leading-[50px] font-semibold tracking-tight text-light-on-surface tabular-nums"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    {formatTime()}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {[15, 25, 45].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => {
+                          setPresetMins(m);
+                          pauseTimer();
+                          resetTimer(m);
+                        }}
+                        className={`px-2.5 py-0.5 rounded-full font-mono text-[13px] transition-colors cursor-pointer ${
+                          presetMins === m
+                            ? 'bg-light-secondary text-light-on-secondary'
+                            : 'border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant'
+                        }`}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => (isRunning ? pauseTimer() : startTimer(presetMins))}
+                    className="min-h-11 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold hover:bg-light-on-primary-container transition-colors cursor-pointer"
+                  >
+                    {isRunning ? 'Pause Focus' : 'Start Focus'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pauseTimer();
+                      resetTimer(presetMins);
+                    }}
+                    className="min-h-11 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface text-sm font-semibold hover:bg-light-surface-container-low transition-colors cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* 2. Daily Tasks */}
             {activeTab === 'tasks' && (
-              <div className="space-y-2.5">
-                {/* Quick Add */}
+              <section className="flex-1 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary">
+                    DAILY TASKS
+                  </span>
+                  <span className="font-mono text-[13px] text-light-on-surface-variant tabular-nums">
+                    {completedTasks} / {tasks.length}
+                  </span>
+                </div>
+
                 <form onSubmit={addQuickTask} className="flex gap-1.5">
                   <input
                     type="text"
                     value={quickTaskText}
                     onChange={(e) => setQuickTaskText(e.target.value)}
-                    placeholder="New task (e.g. Solve 1 DP prob)..."
-                    className="flex-1 text-xs px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded-lg outline-none focus:bg-white focus:border-indigo-500 text-gray-800"
+                    placeholder="Add task..."
+                    className="flex-1 text-xs px-2.5 py-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low text-light-on-surface placeholder:text-light-outline focus:bg-light-surface-container-lowest focus:border-light-secondary focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={!quickTaskText.trim()}
-                    className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white rounded-lg text-xs font-bold transition-colors shrink-0"
+                    className="px-2.5 py-2 rounded-lg bg-light-primary text-light-on-primary disabled:opacity-40 cursor-pointer"
                   >
-                    <Plus size={13} />
+                    <Plus size={14} />
                   </button>
                 </form>
 
-                {/* Tasks List */}
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                <ul className="flex flex-col gap-1.5 overflow-y-auto">
                   {tasks.length === 0 ? (
-                    <div className="py-6 text-center text-gray-400 text-xs">
-                      No tasks yet today. Add one above!
-                    </div>
+                    <li className="text-xs text-light-outline text-center py-6">
+                      No tasks yet today.
+                    </li>
                   ) : (
                     tasks.map((t) => (
-                      <div
+                      <li
                         key={t.id}
                         onClick={() => toggleTask(t.id)}
-                        className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer select-none transition-all ${
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
                           t.completed
-                            ? 'bg-gray-50 border-gray-100 opacity-60'
-                            : 'bg-white border-gray-200 hover:border-indigo-200'
+                            ? 'border-light-outline-variant bg-light-surface-container-low'
+                            : 'border-light-outline-variant bg-light-surface-container-lowest'
                         }`}
                       >
-                        <button
-                          type="button"
-                          className={`mt-0.5 w-3.5 h-3.5 rounded-full flex items-center justify-center border transition-all shrink-0 ${
+                        <span
+                          className={`w-4 h-4 rounded-xs border flex items-center justify-center shrink-0 ${
                             t.completed
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'border-gray-300 bg-white'
+                              ? 'bg-light-secondary border-light-secondary text-light-on-secondary'
+                              : 'border-light-outline bg-light-surface-container-lowest'
                           }`}
                         >
-                          {t.completed && <Check size={9} strokeWidth={3} />}
-                        </button>
+                          {t.completed && <Check size={11} strokeWidth={3} />}
+                        </span>
                         <span
-                          className={`text-xs flex-1 break-words leading-tight ${
-                            t.completed ? 'line-through text-gray-400' : 'text-gray-800 font-medium'
+                          className={`text-sm ${
+                            t.completed
+                              ? 'text-light-on-surface-variant line-through'
+                              : 'text-light-on-surface'
                           }`}
                         >
                           {t.text}
                         </span>
-                      </div>
+                      </li>
                     ))
                   )}
-                </div>
-
-                <div className="pt-1 flex items-center justify-between text-2xs text-gray-400 border-t border-gray-100">
-                  <span>{completedCount} of {tasks.length} done</span>
-                  <button
-                    onClick={() => {
-                      setIsOpen(false);
-                      navigate('/widget/tasks');
-                    }}
-                    className="text-indigo-600 hover:underline font-semibold"
-                  >
-                    Open Full Tasks Widget →
-                  </button>
-                </div>
-              </div>
+                </ul>
+              </section>
             )}
 
-            {/* TIMER TAB */}
-            {activeTab === 'timer' && (
-              <div className="space-y-3 text-center">
-                <div className="py-2 bg-indigo-50/60 rounded-xl border border-indigo-100/80">
-                  <span className="font-mono text-3xl font-bold text-gray-900">
-                    {formatTime(seconds)}
+            {/* 3. Quick Revision */}
+            {activeTab === 'revision' && (
+              <section className="flex-1 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary">
+                    QUICK REVISION
                   </span>
-                  <p className="text-2xs text-gray-500 capitalize">{mode} mode</p>
+                  <span className="font-mono text-[13px] text-light-on-surface-variant tabular-nums">
+                    {dueProblems.length} due
+                  </span>
                 </div>
 
-                <div className="flex items-center justify-center gap-2">
-                  {!isRunning ? (
-                    <button
-                      onClick={startTimer}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-2xs transition-colors"
+                {dueProblems.length === 0 ? (
+                  <p className="text-xs text-light-outline text-center py-8">
+                    No problems due for revision right now.
+                  </p>
+                ) : (
+                  dueProblems.map((p) => (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex flex-col gap-1.5"
                     >
-                      <Play size={12} className="fill-white" />
-                      <span>Start</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={pauseTimer}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg shadow-2xs transition-colors"
-                    >
-                      <Pause size={12} className="fill-white" />
-                      <span>Pause</span>
-                    </button>
-                  )}
-                  <button
-                    onClick={resetTimer}
-                    className="p-1.5 text-gray-500 hover:text-gray-800 bg-gray-100 rounded-lg transition-colors"
-                  >
-                    <RotateCcw size={14} />
-                  </button>
-                </div>
-
-                <button
-                  onClick={handleLogFromTimer}
-                  className="w-full py-1.5 bg-gray-100 hover:bg-indigo-50 hover:text-indigo-600 text-gray-700 text-xs font-semibold rounded-lg border border-gray-200 transition-colors"
-                >
-                  Log Solve ({getElapsedMinutes()}m) →
-                </button>
-              </div>
-            )}
-
-            {/* CHEAT SHEET TAB */}
-            {activeTab === 'notes' && (
-              <div className="space-y-2.5 max-h-52 overflow-y-auto">
-                <p className="text-2xs text-gray-500">Click to copy quick boilerplate templates:</p>
-                {QUICK_SNIPPETS.map((snip) => (
-                  <div key={snip.name} className="bg-gray-50 border border-gray-200/80 rounded-lg p-2">
-                    <div className="flex items-center justify-between pb-1 mb-1 border-b border-gray-200/60">
-                      <span className="text-2xs font-bold text-gray-800">{snip.name}</span>
-                      <button
-                        onClick={() => copySnippet(snip.code, snip.name)}
-                        className="inline-flex items-center gap-1 text-2xs text-indigo-600 hover:text-indigo-800 font-semibold"
-                      >
-                        {copiedSnippet === snip.name ? (
-                          <>
-                            <Check size={11} className="text-emerald-600" />
-                            <span className="text-emerald-600">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={11} />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsOpen(false);
+                            navigate(`/problems/${p.id}`);
+                          }}
+                          className="text-sm font-semibold text-light-on-surface hover:text-light-primary text-left truncate cursor-pointer"
+                        >
+                          {p.title}
+                        </button>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-sm text-[11px] font-semibold uppercase shrink-0 ${
+                            p.difficulty === 'Hard'
+                              ? 'bg-light-primary-container text-light-on-primary-container'
+                              : p.difficulty === 'Easy'
+                                ? 'bg-light-secondary-container text-light-on-secondary-container'
+                                : 'bg-light-surface-container text-light-on-surface'
+                          }`}
+                        >
+                          {p.difficulty}
+                        </span>
+                      </div>
+                      {(p.improvedSolution?.keyInsight || p.initialApproach?.mainDifficulty) && (
+                        <p className="text-xs text-light-on-surface-variant line-clamp-2">
+                          {p.improvedSolution?.keyInsight || p.initialApproach?.mainDifficulty}
+                        </p>
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleQuickRevise(p.id, 'Solved Independently')}
+                          className="min-h-8 rounded-sm bg-light-secondary text-light-on-secondary text-xs font-semibold cursor-pointer"
+                        >
+                          Solved Independently
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickRevise(p.id, 'Solved With Hint')}
+                          className="min-h-8 rounded-sm border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface text-xs font-semibold cursor-pointer"
+                        >
+                          With Hint
+                        </button>
+                      </div>
                     </div>
-                    <pre className="text-3xs font-mono text-gray-600 overflow-x-auto">
-                      {snip.code}
-                    </pre>
-                  </div>
-                ))}
-              </div>
+                  ))
+                )}
+              </section>
             )}
 
-            {/* SHORTCUTS TAB */}
-            {activeTab === 'shortcuts' && (
-              <div className="space-y-1.5">
+            {/* 4. Daily Tip */}
+            {activeTab === 'tip' && (
+              <section className="flex-1 flex flex-col justify-between gap-4">
+                <div className="p-4 rounded-lg border border-light-secondary/30 bg-light-secondary-container/40 flex flex-col gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.8px] text-light-on-secondary-container">
+                    <Lightbulb size={15} />
+                    <span>DAILY TIP</span>
+                  </span>
+                  <p className="text-sm leading-relaxed text-light-on-secondary-container">
+                    {DAILY_TIPS[tipIndex]}
+                  </p>
+                </div>
                 <button
-                  onClick={() => { setIsOpen(false); navigate('/add'); }}
-                  className="w-full flex items-center gap-2 p-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 transition-colors"
+                  type="button"
+                  onClick={() => setTipIndex((i) => (i + 1) % DAILY_TIPS.length)}
+                  className="min-h-10 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface text-sm font-semibold hover:bg-light-surface-container-low cursor-pointer"
                 >
-                  <PlusCircle size={15} className="text-indigo-600" />
-                  <span>Log New Problem</span>
+                  Next Tip
                 </button>
-                <button
-                  onClick={() => { setIsOpen(false); navigate('/revision'); }}
-                  className="w-full flex items-center gap-2 p-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-amber-50 hover:text-amber-600 transition-colors"
-                >
-                  <RotateCcw size={15} className="text-amber-600" />
-                  <span>Spaced Revision Center</span>
-                </button>
-                <button
-                  onClick={() => { setIsOpen(false); navigate('/library'); }}
-                  className="w-full flex items-center gap-2 p-2 rounded-lg text-xs font-medium text-gray-700 hover:bg-blue-50 hover:text-blue-600 transition-colors"
-                >
-                  <BookOpen size={15} className="text-blue-600" />
-                  <span>Problem Library</span>
-                </button>
-              </div>
+              </section>
+            )}
+
+            {/* 5. Quick Scratchpad */}
+            {activeTab === 'scratchpad' && (
+              <section className="flex-1 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary">
+                    QUICK SCRATCHPAD
+                  </span>
+                  <span className="text-xs text-light-on-surface-variant">Saved locally</span>
+                </div>
+                <textarea
+                  rows={10}
+                  value={scratchpad}
+                  onChange={(e) => handleScratchpadChange(e.target.value)}
+                  placeholder="Jot down recurrence relations, edge cases, or dry-run traces..."
+                  className="flex-1 w-full p-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low text-light-on-surface font-mono text-[13px] focus:border-light-secondary focus:ring-1 focus:ring-light-secondary focus:outline-none"
+                />
+              </section>
             )}
           </div>
         </div>
       )}
 
-      {/* Floating Launcher Button */}
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center gap-2 px-3.5 py-2.5 rounded-full shadow-lg transition-all duration-200 ${
-          isRunning
-            ? 'bg-indigo-600 text-white hover:bg-indigo-700 ring-4 ring-indigo-200'
-            : 'bg-gray-900 text-white hover:bg-gray-800'
-        }`}
-        title="Open Quick Tasks & Widgets"
+      {/* Dock Pill Trigger */}
+      <nav
+        aria-label="Quick study widgets"
+        className="rounded-full bg-panel-dark text-on-panel-dark border border-panel-dark-line px-2 py-1 flex items-center gap-1"
       >
-        <span className="flex h-2 w-2 relative">
-          {isRunning && (
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-          )}
-          <span className={`relative inline-flex rounded-full h-2 w-2 ${isRunning ? 'bg-emerald-400' : 'bg-indigo-400'}`} />
-        </span>
-        <span className="font-mono text-xs font-bold">
-          {isRunning ? formatTime(seconds) : 'Tasks & Widgets'}
-        </span>
-      </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('timer');
+            setIsOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-on-panel-dark hover:bg-panel-dark-line font-mono text-[13px] transition-colors cursor-pointer"
+        >
+          <Timer size={15} className="text-light-primary" />
+          <span className="tabular-nums">{formatTime()}</span>
+        </button>
+
+        <span className="w-px h-4 bg-panel-dark-line" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('scratchpad');
+            setIsOpen((o) => (activeTab === 'scratchpad' ? !o : true));
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-on-panel-dark-muted hover:bg-panel-dark-line hover:text-on-panel-dark text-sm font-semibold transition-colors cursor-pointer"
+        >
+          <FileEdit size={15} />
+          <span>Scratchpad</span>
+        </button>
+
+        <span className="w-px h-4 bg-panel-dark-line" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('tasks');
+            setIsOpen((o) => (activeTab === 'tasks' ? !o : true));
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-on-panel-dark-muted hover:bg-panel-dark-line hover:text-on-panel-dark text-sm font-semibold transition-colors cursor-pointer"
+        >
+          <CheckCircle2 size={15} />
+          <span>Quick Vault</span>
+        </button>
+      </nav>
     </div>
   );
 }

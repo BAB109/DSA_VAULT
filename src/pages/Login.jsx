@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { BookMarked, Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff, Info } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { validateUsername, validatePassword } from '../services/authService';
-import { Input, Button } from '../components/FormControls';
+import { BrandMark } from '../components/BrandMark';
 
 const ERROR_MESSAGES = {
   INVALID_CREDENTIALS: 'Incorrect username or password.',
@@ -20,7 +20,6 @@ export default function Login() {
 
   const set = (field) => (e) => {
     setForm((f) => ({ ...f, [field]: e.target.value }));
-    // Clear field error on change
     if (errors[field]) setErrors((er) => { const n = { ...er }; delete n[field]; return n; });
     if (errors.form) setErrors((er) => { const n = { ...er }; delete n.form; return n; });
   };
@@ -47,96 +46,158 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-sm">
-        {/* Brand */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center mb-3 shadow-sm">
-            <BookMarked size={22} className="text-white" />
-          </div>
-          <h1 className="text-xl font-bold text-gray-900">DSA Vault</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Sign in to your journal</p>
+    <div className="min-h-screen grid grid-cols-1 lg:grid-cols-12 bg-light-surface text-light-on-surface">
+      {/* Left Ruled Dark Notebook Panel (5 cols on desktop) */}
+      <aside className="lg:col-span-5 bg-panel-dark text-on-panel-dark ruled-notebook p-8 lg:p-16 flex flex-col justify-between gap-12">
+        <header className="flex items-center gap-4">
+          <BrandMark size="md" />
+          <span
+            className="text-lg font-bold tracking-tight text-on-panel-dark"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            DSA Vault
+          </span>
+        </header>
+
+        <div className="flex flex-col gap-6 max-w-md">
+          <h1
+            className="text-[32px] lg:text-[44px] font-semibold leading-[38px] lg:leading-[50px] tracking-tight text-on-panel-dark"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            Pick up where you left off.
+          </h1>
+          <p className="text-base leading-relaxed text-on-panel-dark-muted max-w-prose">
+            Your journal is locked, warm and waiting. Sign in to keep writing where you stopped.
+          </p>
         </div>
 
-        {/* Card */}
-        <div className="bg-white border border-gray-200 rounded-2xl shadow-sm p-7">
-          <h2 className="text-base font-semibold text-gray-900 mb-5">Welcome back</h2>
+        <footer className="pt-4">
+          <p className="text-sm text-on-panel-dark-muted">
+            Private by default. Encrypted on your device.
+          </p>
+        </footer>
+      </aside>
 
-          {/* Form-level error */}
+      {/* Right Warm Cream Paper Form Surface (7 cols on desktop) */}
+      <main className="lg:col-span-7 bg-light-surface p-8 lg:p-16 flex flex-col justify-center">
+        <div className="w-full max-w-md mx-auto flex flex-col gap-8">
+          <header className="flex flex-col gap-2">
+            <span className="text-xs font-semibold uppercase tracking-[0.8px] text-light-secondary">
+              WELCOME BACK
+            </span>
+            <h2
+              className="text-[28px] lg:text-[34px] font-semibold leading-tight tracking-tight text-light-on-surface"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              Sign in
+            </h2>
+            <p className="text-sm text-light-on-surface-variant">
+              Enter your username and password to open your journal.
+            </p>
+          </header>
+
           {errors.form && (
-            <div className="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-lg">
-              <p className="text-sm text-red-700">{errors.form}</p>
+            <div
+              role="alert"
+              className="p-4 rounded-lg border border-light-error/30 bg-light-error-container flex items-center gap-2.5"
+            >
+              <Info size={18} className="text-light-error shrink-0" />
+              <span className="text-sm text-light-on-error-container">{errors.form}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
-            <Input
-              label="Username"
-              required
-              autoComplete="username"
-              autoFocus
-              value={form.username}
-              onChange={set('username')}
-              error={errors.username}
-              placeholder="your_username"
-            />
+          <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-6">
+            <label className="flex flex-col gap-1.5 w-full">
+              <span className="text-sm font-semibold text-light-on-surface">
+                Username
+              </span>
+              <input
+                name="username"
+                type="text"
+                autoComplete="username"
+                autoFocus
+                placeholder="Your username"
+                value={form.username}
+                onChange={set('username')}
+                aria-invalid={errors.username ? 'true' : undefined}
+                className={`w-full min-h-12 px-4 py-2 rounded-lg border bg-light-surface-container-lowest text-light-on-surface placeholder:text-light-outline text-sm transition-colors duration-150 focus:outline-none ${
+                  errors.username
+                    ? 'border-light-error focus:border-light-error focus:ring-1 focus:ring-light-error'
+                    : 'border-light-outline-variant focus:border-light-secondary focus:ring-1 focus:ring-light-secondary'
+                }`}
+              />
+              {errors.username && (
+                <span role="alert" className="text-xs text-light-error">
+                  {errors.username}
+                </span>
+              )}
+            </label>
 
-            {/* Password with show/hide toggle */}
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-medium text-gray-700">
-                Password <span className="text-red-500">*</span>
+            <div className="flex flex-col gap-1.5 w-full">
+              <label htmlFor="login-password" className="text-sm font-semibold text-light-on-surface">
+                Password
               </label>
-              <div className="relative">
+              <div className="relative flex items-center">
                 <input
+                  id="login-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  placeholder="••••••••••••"
                   value={form.password}
                   onChange={set('password')}
-                  // Allow paste (no onPaste prevention)
-                  className={`w-full px-3 py-2 pr-10 text-sm bg-white border rounded-lg outline-none transition-colors placeholder-gray-400 text-gray-900
-                    ${errors.password
-                      ? 'border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-100'
-                      : 'border-gray-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100'
-                    }`}
-                  placeholder="••••••••"
+                  aria-invalid={errors.password ? 'true' : undefined}
+                  className={`w-full min-h-12 pl-4 pr-12 py-2 rounded-lg border bg-light-surface-container-lowest text-light-on-surface placeholder:text-light-outline text-sm transition-colors duration-150 focus:outline-none ${
+                    errors.password
+                      ? 'border-light-error focus:border-light-error focus:ring-1 focus:ring-light-error'
+                      : 'border-light-outline-variant focus:border-light-secondary focus:ring-1 focus:ring-light-secondary'
+                  }`}
                 />
                 <button
                   type="button"
                   tabIndex={-1}
                   onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-1.5 inline-flex items-center justify-center w-9 h-9 rounded-md text-light-on-surface-variant transition-colors hover:bg-light-surface-container-low hover:text-light-on-surface cursor-pointer"
                 >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
-              {errors.password && <p className="text-xs text-red-500">{errors.password}</p>}
+              {errors.password && (
+                <span role="alert" className="text-xs text-light-error">
+                  {errors.password}
+                </span>
+              )}
             </div>
 
-            <Button
+            <button
               type="submit"
-              className="w-full mt-1"
-              loading={submitting}
               disabled={submitting}
+              className="w-full inline-flex items-center justify-center px-6 py-2 min-h-12 rounded-lg bg-light-primary text-light-on-primary text-sm font-semibold transition-colors duration-150 hover:bg-light-on-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-light-secondary disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
             >
-              Sign in
-            </Button>
+              {submitting ? 'Signing in…' : 'Sign in'}
+            </button>
           </form>
+
+          <div className="flex flex-col gap-2 text-center">
+            <p className="text-sm text-light-on-surface-variant">
+              New to DSA Vault?{' '}
+              <Link
+                to="/register"
+                className="font-semibold text-light-secondary hover:underline focus-visible:outline-2 focus-visible:outline-light-secondary rounded-xs"
+              >
+                Create an account
+              </Link>
+            </p>
+            <p className="text-xs text-light-outline">
+              Demo account:{' '}
+              <span className="font-mono text-light-on-surface-variant">demo</span> /{' '}
+              <span className="font-mono text-light-on-surface-variant">demo1234</span>
+            </p>
+          </div>
         </div>
-
-        {/* Footer */}
-        <p className="text-center text-sm text-gray-500 mt-5">
-          Don't have an account?{' '}
-          <Link to="/register" className="text-indigo-600 font-medium hover:underline">
-            Create one
-          </Link>
-        </p>
-
-        {/* Demo hint */}
-        <p className="text-center text-xs text-gray-400 mt-3">
-          Demo account: <span className="font-mono">demo</span> / <span className="font-mono">demo1234</span>
-        </p>
-      </div>
+      </main>
     </div>
   );
 }

@@ -26,7 +26,7 @@ import TaskWidgetPage from './pages/TaskWidgetPage';
 // ─── Layout wrapper ────────────────────────────────────────────────────────────
 function Layout({ children }) {
   return (
-    <div className="flex h-screen bg-gray-50 overflow-hidden">
+    <div className="flex h-screen bg-light-surface overflow-hidden">
       <Sidebar />
       <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden pt-14 lg:pt-0">
         <div className="px-3.5 sm:px-6 lg:px-8 py-5 sm:py-6 max-w-7xl mx-auto w-full min-w-0">
@@ -46,7 +46,7 @@ function RequireAuth({ children }) {
   // Show a minimal spinner while the initial session check runs
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+      <div className="min-h-screen flex items-center justify-center bg-light-surface">
         <Spinner size="lg" />
       </div>
     );
@@ -66,7 +66,7 @@ function GuestOnly({ children }) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+      <div className="min-h-screen flex items-center justify-center bg-light-surface">
         <Spinner size="lg" />
       </div>
     );
